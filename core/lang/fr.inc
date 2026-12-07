@@ -532,7 +532,6 @@
 {"The Switch must be connected to browse its SD card and games.", "La Switch doit être connectée pour parcourir sa carte SD et ses jeux."},
 
 // ---------------------------------------------------------------- Écrans communs : paramètres
-{"Except for this Switch's own settings, they are stored on the PC.", "Hormis ceux propres à cette Switch, ils sont enregistrés sur le PC."},
 {"General", "Général"},
 {"Language", "Langue"},
 {"Synchronization", "Synchronisation"},
@@ -620,7 +619,6 @@
 {"The Switch's save data will be replaced by the PC's, for all games.", "La sauvegarde de la Switch sera remplacée par celle du PC, pour tous les jeux."},
 {"The PC's save data will be replaced by the Switch's, for all games.", "La sauvegarde du PC sera remplacée par celle de la Switch, pour tous les jeux."},
 {"Cancel", "Annuler"},
-{"How do you want to sync your save data?", "Comment voulez-vous synchroniser vos sauvegardes ?"},
 {"Remote backup", "Sauvegarde à distance"},
 {"Local network", "Réseau local"},
 {"PC and Switch on the same network", "PC et Switch sur le même réseau"},

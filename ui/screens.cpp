@@ -1271,7 +1271,7 @@ void Screens::pageHome() {
 // ---------------------------------------------------------------- Paramètres
 
 void Screens::pageSettings() {
-    pageTitle(tr("Settings"), sw() ? tr("Except for this Switch's own settings, they are stored on the PC.") : "");
+    pageTitle(tr("Settings"));
     const model::Settings& s = model_.settings();
     auto apply = [this](const model::Settings& next) {
         std::string err;

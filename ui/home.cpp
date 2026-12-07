@@ -56,12 +56,12 @@ void Home::beginScreen(const char* id) {
     ImGui::PopStyleVar();
 }
 
-// Logo et nom de l'app, centrés.
+// Logo et nom de l'app, centrés ; le nom est à l'échelle du logo.
 void Home::drawTitle(const ImVec2& min, const ImVec2& max, float logoSize) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    const float titleSize = std::round(ImGui::GetFontSize() * 2.0f);
+    const float titleSize = std::round(logoSize * 0.72f);
     const ImVec2 ts = boldFont()->CalcTextSizeA(titleSize, FLT_MAX, 0.0f, "MistyFile");
-    const float gap = em(0.8f);
+    const float gap = std::round(logoSize * 0.28f);
     const float width = logoSize + gap + ts.x;
     const float x = std::floor((min.x + max.x - width) * 0.5f);
     const float midY = (min.y + max.y) * 0.5f;
@@ -113,32 +113,31 @@ bool Home::draw(AppMode& chosen) {
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     const ImVec2 min = vp->Pos;
     const ImVec2 max(vp->Pos.x + vp->Size.x, vp->Pos.y + vp->Size.y);
-    const float headerH = em(sw() ? 6.5f : 6.0f);
     const float footerH = em(sw() ? 3.0f : 2.4f);
-    drawTitle(min, ImVec2(max.x, min.y + headerH), em(2.6f));
 
-    // Question, puis les deux cases, centrées dans la place qui reste.
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    const float questionH = em(2.2f);
-    const float midTop = min.y + headerH;
-    const float midH = (max.y - footerH) - midTop;
-    const float gap = em(2.0f);
-    const float size = std::floor(std::min({(midH - questionH) * 0.82f, (max.x - min.x - gap) * 0.28f, em(18.0f)}));
-    const float blockH = questionH + size;
-    const float top = std::floor(midTop + (midH - blockH) * 0.5f);
+    // Logo et nom en grand, puis les deux cases : un seul bloc, centré au-dessus du pied de page
+    // (un peu remonté, pour l'œil).
+    const float logoSize = std::floor(em(4.0f));
+    const float titleGap = em(2.4f);  // entre le nom et les cases
+    const float availH = (max.y - footerH) - min.y;
+    const float gap = em(2.0f);       // entre les deux cases
+    const float size =
+        std::floor(std::min({(availH - logoSize - titleGap) * 0.8f, (max.x - min.x - gap) * 0.28f, em(18.0f)}));
+    const float blockH = logoSize + titleGap + size;
+    const float top = std::floor(min.y + (availH - blockH) * 0.46f);
     const float cx = (min.x + max.x) * 0.5f;
-    centeredText(dl, ImGui::GetFont(), ImGui::GetFontSize(), cx, top, col::kTextDim,
-                 tr("How do you want to sync your save data?"), max.x - min.x);
+    drawTitle(ImVec2(min.x, top), ImVec2(max.x, top + logoSize), logoSize);
 
+    const float cardsTop = top + logoSize + titleGap;
     const float left = std::floor(cx - size - gap * 0.5f);
     bool picked = false;
-    if (card("##cloud", AppMode::Cloud, Glyph::Cloud, "Google Drive", tr("Remote backup"), ImVec2(left, top + questionH),
+    if (card("##cloud", AppMode::Cloud, Glyph::Cloud, "Google Drive", tr("Remote backup"), ImVec2(left, cardsTop),
              size)) {
         chosen = AppMode::Cloud;
         picked = true;
     }
     if (card("##local", AppMode::Local, Glyph::Wifi, tr("Local network"), tr("PC and Switch on the same network"),
-             ImVec2(left + size + gap, top + questionH), size)) {
+             ImVec2(left + size + gap, cardsTop), size)) {
         chosen = AppMode::Local;
         picked = true;
     }
