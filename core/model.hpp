@@ -1,0 +1,108 @@
+#pragma once
+
+// Ce que les deux apps affichent : liste des jeux, état de chaque save, état de la
+// connexion et réglages. Le PC le calcule ; la Switch le reçoit par la connexion
+// "contrôle" (chaque structure se convertit en ligne de texte du protocole).
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "protocol.hpp"
+
+namespace sb::model {
+
+// Statut d'un jeu, à 3 empreintes :
+//   S = save de la Switch, P = save du PC, R = référence (dernière synchro).
+enum class Verdict {
+    NotConfigured,
+    Unknown,      // pas encore vérifié / Switch absente
+    UpToDate,
+    PcNewer,
+    SwitchNewer,
+    Conflict,
+    OnlyPc,
+    OnlySwitch,
+    NoSave,
+    Busy,
+    Error,
+};
+
+// Push = PC -> Switch, Pull = Switch -> PC, Smart = dans le bon sens.
+enum class SyncMode { Smart, Push, Pull };
+std::string modeName(SyncMode mode);
+bool parseMode(const std::string& text, SyncMode& mode);
+
+struct GameInfo {
+    std::string id;
+    std::string name;
+    bool official = false;  // type : fixé à la création
+    std::string sdPath;     // homebrew : dossier de la save sur la carte SD
+    std::string titleId;    // officiel
+    std::string userId;
+    std::string titleName;
+    std::string userName;
+    std::string pcDir;
+
+    Verdict verdict = Verdict::Unknown;
+    std::string errorText;  // pour Verdict::Error
+    int pending = 0;        // travaux en attente ou en cours
+    std::string lastMessage;
+    bool lastOk = true;
+
+    bool swKnown = false, swExists = false;
+    uint64_t swFiles = 0, swBytes = 0;
+    std::string swHash;
+    bool pcKnown = false, pcExists = false;
+    uint64_t pcFiles = 0, pcBytes = 0;
+    std::string pcHash;
+    std::string lastHash;
+    std::string lastSync;
+    std::string lastFrom;   // origine de la save à la dernière synchro : "switch", "pc" ou ""
+
+    uint32_t iconVersion = 0;  // 0 = pas d'image (image par défaut)
+    std::string iconSource;    // "", "auto", "title:<id>", "nro:<chemin>", "file", "none"
+};
+
+struct Status {
+    bool switchConnected = false;  // connexion "agent" établie (transferts possibles)
+    std::string switchName;
+    std::string switchIp;
+    bool busy = false;
+    std::string activity;
+    uint64_t done = 0;
+    uint64_t total = 0;
+    uint32_t queued = 0;
+    std::string pcName;
+    std::string pcIps;
+    uint64_t revision = 0;  // change dès que quelque chose change
+};
+
+struct Settings {
+    std::string pcName;
+    int backupsToKeep = 10;
+    bool confirmOverwrite = true;
+    bool autoCheck = true;
+    float textScale = 1.0f;
+    std::string language = "en";  // langue des deux apps (voir i18n.hpp)
+};
+
+proto::Row toRow(const GameInfo& g);
+bool fromRow(const proto::Row& row, GameInfo& g);
+proto::Row toRow(const Status& s);
+bool fromRow(const proto::Row& row, Status& s);
+proto::Row toRow(const Settings& s);
+bool fromRow(const proto::Row& row, Settings& s);
+
+// Nouveau jeu, tel que choisi dans l'assistant "Ajouter un jeu".
+struct NewGame {
+    bool official = false;
+    std::string name;
+    std::string sdPath;
+    std::string titleId, userId, titleName, userName;
+    std::string pcDir;
+};
+std::vector<std::string> toArgs(const NewGame& g);
+bool fromArgs(const std::vector<std::string>& args, NewGame& g);
+
+}  // namespace sb::model

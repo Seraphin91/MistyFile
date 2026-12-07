@@ -1,0 +1,925 @@
+// Captures d'écran des interfaces, sans fenêtre : les vrais écrans (PC et Switch)
+// tournent avec le vrai contrôleur du PC et une fausse Switch, sont dessinés par le
+// rendu logiciel et enregistrés en PNG.
+//
+//   mistyfile-uitest <dossier de sortie>
+//
+// Mode Switch : l'app Switch (SwitchApp) se connecte au contrôleur du PC comme la
+// vraie (dernière IP, connexion agent + contrôle) et on la pilote à la "manette".
+
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <fstream>
+#include <functional>
+#include <iostream>
+#include <map>
+#include <thread>
+
+#include "agent.hpp"
+#include "control_server.hpp"
+#include "controller.hpp"
+#include "crypto.hpp"
+#include "fake_backend.hpp"
+#include "fs_tree.hpp"
+#include "i18n.hpp"
+#include "icons.hpp"
+#include "imgui.h"
+#include "net.hpp"
+#include "pc_util.hpp"
+#include "png_write.hpp"
+#include "screens.hpp"
+#include "secure.hpp"
+#include "soft_render.hpp"
+#include "switch_app.hpp"
+#include "widgets.hpp"
+
+using namespace sb;
+namespace fs = std::filesystem;
+
+namespace {
+
+int g_failures = 0;
+fs::path g_out;
+
+void check(bool ok, const std::string& what) {
+    std::cout << (ok ? "  OK     " : "  ECHEC  ") << what << std::endl;
+    if (!ok) ++g_failures;
+}
+
+void writeFile(const fs::path& path, const std::string& content) {
+    fs::create_directories(path.parent_path());
+    std::ofstream(path, std::ios::binary) << content;
+}
+
+void sleepMs(int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }
+
+// Image de jeu inventée : dégradé + disque, pour tester l'affichage des images.
+std::string fakeIconJpeg(uint8_t r0, uint8_t g0, uint8_t b0, uint8_t r1, uint8_t g1, uint8_t b1) {
+    pc::Image img;
+    img.width = img.height = 256;
+    img.rgba.resize(256 * 256 * 4);
+    for (int y = 0; y < 256; ++y) {
+        for (int x = 0; x < 256; ++x) {
+            const float t = static_cast<float>(x + y) / 510.0f;
+            const float dx = static_cast<float>(x) - 150.0f, dy = static_cast<float>(y) - 110.0f;
+            const bool disc = dx * dx + dy * dy < 60.0f * 60.0f;
+            uint8_t* p = &img.rgba[static_cast<size_t>(y * 256 + x) * 4];
+            p[0] = disc ? 255 : static_cast<uint8_t>(r0 + (r1 - r0) * t);
+            p[1] = disc ? 236 : static_cast<uint8_t>(g0 + (g1 - g0) * t);
+            p[2] = disc ? 160 : static_cast<uint8_t>(b0 + (b1 - b0) * t);
+            p[3] = 255;
+        }
+    }
+    std::string jpeg, err;
+    pc::encodeJpeg(img, jpeg, err);
+    return jpeg;
+}
+
+std::string makeNro(const std::string& jpeg) {
+    std::string nro(0x80, '\0');
+    nro.replace(0x10, 4, "NRO0");
+    auto put32 = [](std::string& s, size_t at, uint32_t v) {
+        for (int i = 0; i < 4; ++i) s[at + i] = static_cast<char>((v >> (8 * i)) & 0xFF);
+    };
+    put32(nro, 0x18, 0x80);
+    std::string asset(0x38, '\0');
+    asset.replace(0, 4, "ASET");
+    put32(asset, 0x08, 0x38);
+    put32(asset, 0x10, static_cast<uint32_t>(jpeg.size()));
+    return nro + asset + jpeg;
+}
+
+// ---------------------------------------------------------------- Rendu sans fenêtre
+
+class Canvas {
+public:
+    Canvas(int w, int h, ui::Device device, float fontSize) : w_(w), h_(h), px_(static_cast<size_t>(w) * h) {
+        ctx_ = ImGui::CreateContext();
+        ImGuiIO& io = ImGui::GetIO();
+        io.IniFilename = nullptr;
+        io.DisplaySize = ImVec2(static_cast<float>(w), static_cast<float>(h));
+        io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
+        io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
+        soft_.init();
+        ImFontConfig cfg;
+        cfg.OversampleH = cfg.OversampleV = 1;
+        cfg.PixelSnapH = true;
+        ImGui::GetStyle().FontSizeBase = fontSize;
+        ImFont* regular = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeui.ttf", fontSize, &cfg);
+        ImFont* bold = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\seguisb.ttf", fontSize, &cfg);
+        if (!regular) regular = io.Fonts->AddFontDefault();
+        io.FontDefault = regular;
+        ui::setup(device, regular, device == ui::Device::Switch ? regular : bold);
+    }
+    ~Canvas() {
+        soft_.shutdown();
+        ImGui::DestroyContext(ctx_);
+    }
+
+    void press(ImGuiKey key) {
+        ImGui::GetIO().AddKeyEvent(key, true);
+        ImGui::GetIO().AddKeyEvent(key, false);
+    }
+
+    void frame(const std::function<void()>& draw) {
+        ImGuiIO& io = ImGui::GetIO();
+        io.DeltaTime = 1.0f / 60.0f;
+        ImGui::NewFrame();
+        draw();
+        ImGui::Render();
+        std::fill(px_.begin(), px_.end(), IM_COL32(45, 45, 45, 255));
+        soft_.render(ImGui::GetDrawData(), px_.data(), w_, h_, w_);
+    }
+
+    void save(const std::string& name) {
+        std::string err;
+        const fs::path file = g_out / (name + ".png");
+        check(ui::writePng(pc::pathToUtf8(file), px_.data(), w_, h_, w_, err), "capture " + name + ".png " + err);
+    }
+
+private:
+    int w_, h_;
+    std::vector<uint32_t> px_;
+    ImGuiContext* ctx_ = nullptr;
+    ui::SoftRenderer soft_;
+};
+
+class TestPlatform : public ui::Platform {
+public:
+    explicit TestPlatform(bool pc) : pc_(pc) {}
+    bool hasFileDialogs() const override { return pc_; }
+    ImTextureID createTexture(int w, int h, const uint8_t* rgba) override {
+        return ui::SoftRenderer::createTexture(w, h, rgba);
+    }
+    void destroyTexture(ImTextureID id) override { ui::SoftRenderer::destroyTexture(id); }
+
+private:
+    bool pc_;
+};
+
+// Fausse Switch (connexion agent seulement), dans un thread. Elle est associée au
+// contrôleur à sa création (comme après le bon code tapé sur la Switch).
+class FakeAgent {
+public:
+    FakeAgent(pc::FakeBackend& backend, const proto::Ports& ports, pc::Controller& controller)
+        : backend_(backend), ports_(ports) {
+        me_ = {secure::newId(), "Switch de test"};
+        crypto::randomBytes(key_.data(), key_.size());
+        pcId_ = controller.identity().id;
+        if (auto request = controller.requestPairing(me_.id, me_.name, "127.0.0.1")) {
+            controller.finishPairing(request, true, key_, "");
+        }
+        thread_ = std::thread([this] { run(); });
+    }
+    ~FakeAgent() {
+        stop_ = true;
+        thread_.join();
+    }
+
+private:
+    void run() {
+        std::string err;
+        auto conn = net::TcpStream::connectTo("127.0.0.1", ports_.tcp, err);
+        const secure::KeyLookup keyFor = [this](const std::string& id, crypto::Key& key) {
+            if (id != pcId_) return false;
+            key = key_;
+            return true;
+        };
+        secure::Identity server;
+        if (!conn || secure::openSession(*conn, me_, keyFor, server, err) != secure::Result::Ok) return;
+        agent::Hooks hooks;
+        while (!stop_) {
+            if (!conn->waitReadable(30)) continue;
+            proto::Request req;
+            if (!proto::recvRequest(*conn, req) || !agent::handleRequest(*conn, backend_, req, hooks)) return;
+        }
+    }
+    pc::FakeBackend& backend_;
+    proto::Ports ports_;
+    secure::Identity me_;
+    crypto::Key key_{};
+    std::string pcId_;
+    std::thread thread_;
+    std::atomic<bool> stop_{false};
+};
+
+// Une Switch et un PC avec trois jeux aux statuts différents.
+struct Fixture {
+    fs::path root;
+    fs::path swRoot;
+    std::vector<model::NewGame> games;
+
+    explicit Fixture(const fs::path& dir) : root(dir), swRoot(dir / "switch") {
+        const std::string userId = pc::FakeBackend::kUserId;
+        // Homebrew avec image (.nro), même save des deux côtés : à jour.
+        writeFile(swRoot / "sd" / "switch" / "Dusklight" / "saves" / "slot0.sav", std::string(120000, 'd'));
+        writeFile(swRoot / "sd" / "switch" / "Dusklight" / "Dusklight.nro",
+                  makeNro(fakeIconJpeg(40, 30, 110, 210, 90, 60)));
+        writeFile(root / "pc" / "Dusklight" / "slot0.sav", std::string(120000, 'd'));
+        // Homebrew sans image, rien sur le PC : à récupérer.
+        writeFile(swRoot / "sd" / "switch" / "PixelQuest" / "save" / "game.dat", std::string(3000, 'p'));
+        // Jeu officiel avec image, saves différentes : conflit.
+        const std::string tid = "0100ABCD12340000";
+        writeFile(swRoot / "official" / tid / "name.txt", "Aventure Officielle");
+        writeFile(swRoot / "official" / tid / "icon.jpg", fakeIconJpeg(20, 120, 60, 230, 220, 120));
+        writeFile(swRoot / "official" / tid / userId / "save.bin", std::string(50000, 'a'));
+        writeFile(root / "pc" / "Aventure" / "save.bin", std::string(50000, 'b'));
+        // Une app installée de plus (liste "Jeux et apps").
+        writeFile(swRoot / "apps" / "0100FFFF00000000" / "name.txt", "Lecteur de musique");
+        // Forwarder de PixelQuest (homebrew installé sur l'écran d'accueil), avec son image.
+        writeFile(swRoot / "apps" / "0500C0DE00000000" / "name.txt", "Pixel Quest");
+        writeFile(swRoot / "apps" / "0500C0DE00000000" / "icon.jpg", fakeIconJpeg(200, 60, 140, 250, 200, 90));
+        // Nom de PC fixe : les captures ne montrent pas le nom de la machine qui lance les tests.
+        writeFile(root / "data" / "config.ini", "[app]\npc_name=Mon PC\n");
+
+        model::NewGame dusk;
+        dusk.name = "Dusklight";
+        dusk.sdPath = "sdmc:/switch/Dusklight/saves";
+        dusk.pcDir = pc::pathToUtf8(root / "pc" / "Dusklight");
+        model::NewGame pixel;
+        pixel.name = "Pixel Quest";
+        pixel.sdPath = "sdmc:/switch/PixelQuest/save";
+        pixel.pcDir = pc::pathToUtf8(root / "pc" / "PixelQuest");
+        model::NewGame official;
+        official.official = true;
+        official.titleId = tid;
+        official.userId = userId;
+        official.titleName = "Aventure Officielle";
+        official.userName = "Joueur test";
+        official.pcDir = pc::pathToUtf8(root / "pc" / "Aventure");
+        games = {dusk, pixel, official};
+    }
+};
+
+bool waitFor(const std::function<void()>& pump, const std::function<bool()>& cond, int ms) {
+    for (int waited = 0; waited < ms; waited += 10) {
+        pump();
+        if (cond()) return true;
+        sleepMs(10);
+    }
+    return false;
+}
+
+bool settled(const ui::Model& m, size_t count) {
+    if (m.games().size() != count) return false;
+    for (const auto& g : m.games()) {
+        if (g.pending > 0 || g.verdict == model::Verdict::Unknown) return false;
+        if (g.iconSource.empty()) return false;  // image automatique pas encore cherchée
+    }
+    return true;
+}
+
+// ================================================================= App PC
+
+void runPc(const fs::path& work) {
+    std::cout << "Interface PC" << std::endl;
+    Fixture fx(work / "pc-mode");
+    pc::FakeBackend backend(fx.swRoot);
+    const proto::Ports ports = proto::Ports::fromBase(47960);
+
+    pc::Controller controller;
+    pc::ControllerOptions co;
+    co.localOnly = true;
+    co.ports = ports;
+    co.dataDir = fx.root / "data";
+    std::string err;
+    check(controller.start(co, err), "controleur " + err);
+    FakeAgent agentSide(backend, ports, controller);
+    auto pump = [&] { controller.tick(); };
+    check(waitFor(pump, [&] { return controller.online(); }, 5000), "fausse Switch connectee");
+    for (const auto& g : fx.games) check(!controller.addGame(g, err).empty(), "ajout de " + g.name + " " + err);
+    check(waitFor(pump, [&] { return settled(controller, 3); }, 15000), "statuts et images prets");
+
+    Canvas canvas(1180, 760, ui::Device::Pc, 17.0f);
+    TestPlatform platform(true);
+    {
+        ui::Screens screens(controller, platform);
+        screens.setVersion("0.5.0");
+        auto frames = [&](int n) {
+            for (int i = 0; i < n; ++i) {
+                controller.tick();
+                canvas.frame([&] { screens.draw(); });
+            }
+        };
+        frames(3);
+        canvas.save("pc_tous_les_jeux");
+        screens.select("game:" + controller.games()[0].id);
+        frames(3);
+        canvas.save("pc_jeu_a_jour");
+        screens.select("game:" + controller.games()[2].id);
+        frames(3);
+        canvas.save("pc_jeu_conflit");
+        screens.select("add");
+        frames(3);
+        canvas.save("pc_ajouter");
+        screens.select("settings");
+        frames(3);
+        canvas.save("pc_parametres");
+        screens.select("game:" + controller.games()[1].id);
+        screens.confirm("Receive from Switch?", "\"Pixel Quest\": the PC's save data will be replaced by the Switch's.",
+                        "Receive from Switch", [] {});
+        frames(4);
+        canvas.save("pc_confirmation");
+        ui::buttons().back = true;
+        frames(3);
+
+        // Français : choisi dans les paramètres du PC.
+        model::Settings fr = controller.settings();
+        fr.language = "fr";
+        check(controller.setSettings(fr, err) && std::string(i18n::language()) == "fr", "PC : francais applique");
+        screens.select("all");
+        frames(3);
+        canvas.save("pc_tous_les_jeux_fr");
+        screens.select("game:" + controller.games()[2].id);
+        frames(3);
+        canvas.save("pc_jeu_conflit_fr");
+        screens.select("settings");
+        frames(3);
+        canvas.save("pc_parametres_fr");
+        fr.language = "en";
+        check(controller.setSettings(fr, err) && std::string(i18n::language()) == "en", "PC : retour a l'anglais");
+        screens.releaseTextures();
+    }
+    controller.stop();
+}
+
+// ================================================================= App Switch (simulée)
+
+class SimHost : public remote::SwitchHost {
+public:
+    SimHost(pc::FakeBackend& backend, Canvas& canvas) : backend_(backend), canvas_(canvas) {}
+    agent::Backend& backend() override { return backend_; }
+    std::string deviceName() override { return "Switch de test"; }
+    std::string loadText(const std::string& name) override {
+        auto it = files.find(name);
+        return it == files.end() ? std::string() : it->second;
+    }
+    bool saveText(const std::string& name, const std::string& text) override {
+        files[name] = text;
+        return true;
+    }
+    bool removeFile(const std::string& name) override { return files.erase(name) > 0; }
+    std::vector<std::string> broadcastTargets() override { return {"127.0.0.1"}; }
+    bool askIp(const std::string&, std::string& out) override {
+        ++ipAsked;
+        out = "127.0.0.1";
+        return true;
+    }
+    // Code tapé : d'abord une faute de frappe (si demandé), puis celui affiché par le PC.
+    bool askCode(const std::string& header, const std::string&, std::string& out) override {
+        codeHeaders.push_back(header);
+        std::string code = codeSource ? codeSource() : std::string();
+        if (typoFirst && codeHeaders.size() == 1 && !code.empty()) code[0] = static_cast<char>('0' + (code[0] - '0' + 1) % 10);
+        out = code;
+        return true;
+    }
+    bool hasKeyboard() const override { return true; }
+    bool keyboard(const std::string& title, const std::string& initial, std::string& out) override {
+        keyboardTitles.push_back(title);
+        out = typed.empty() ? initial : typed;
+        return true;
+    }
+    void renderFrame() override {
+        ++progressFrames;
+        if (app) canvas_.frame([this] { app->draw(); });
+    }
+    ImTextureID createTexture(int w, int h, const uint8_t* rgba) override {
+        return ui::SoftRenderer::createTexture(w, h, rgba);
+    }
+    void destroyTexture(ImTextureID id) override { ui::SoftRenderer::destroyTexture(id); }
+
+    // Fichiers de l'app sur la "carte SD" (vide : premier lancement).
+    std::map<std::string, std::string> files;
+    int ipAsked = 0;
+    std::vector<std::string> codeHeaders;
+    std::function<std::string()> codeSource;
+    bool typoFirst = true;
+    std::string typed;
+    std::vector<std::string> keyboardTitles;
+    int progressFrames = 0;
+    remote::SwitchApp* app = nullptr;
+
+private:
+    pc::FakeBackend& backend_;
+    Canvas& canvas_;
+};
+
+void runSwitch(const fs::path& work) {
+    std::cout << "Interface Switch" << std::endl;
+    Fixture fx(work / "switch-mode");
+    pc::FakeBackend backend(fx.swRoot);
+    const proto::Ports ports = proto::Ports::fromBase(47970);
+
+    // Le PC : contrôleur dans son propre thread (comme la boucle de la fenêtre).
+    pc::Controller controller;
+    pc::ControllerOptions co;
+    co.localOnly = true;
+    co.ports = ports;
+    co.dataDir = fx.root / "data";
+    std::string err;
+    check(controller.start(co, err), "controleur " + err);
+    pc::ControlServer server;
+    check(server.start(controller, "127.0.0.1", ports.control, "PC de test", err), "serveur de controle " + err);
+    std::atomic<bool> stopTick{false};
+    std::thread ticker([&] {
+        while (!stopTick) {
+            controller.tick();
+            sleepMs(4);
+        }
+    });
+
+    Canvas canvas(1280, 720, ui::Device::Switch, 21.0f);
+    SimHost host(backend, canvas);
+    remote::SwitchAppOptions so;
+    so.ports = ports;
+    so.version = "0.5.0";
+
+    // 1er lancement : aucun PC associé. L'app demande l'adresse IP du PC, le PC affiche un
+    // code, on le tape sur la Switch (une faute de frappe d'abord), et c'est connecté.
+    host.codeSource = [&] {
+        auto r = controller.pendingPairing();
+        return r ? r->code : std::string();
+    };
+    {
+        remote::SwitchApp app(host, so);
+        host.app = &app;
+        app.start();
+        auto frame = [&] {
+            app.update();
+            canvas.frame([&] { app.draw(); });
+        };
+        frame();
+        canvas.save("switch_premier_lancement");
+        if (waitFor(frame, [&] { return app.connecting(); }, 3000)) {
+            frame();
+            canvas.save("switch_premiere_connexion");
+        }
+        check(waitFor(frame, [&] { return app.connected() && app.model().online(); }, 15000),
+              "premier lancement : IP demandee, code du PC tape sur la Switch, connexion chiffree " + app.lastError());
+        check(host.ipAsked == 1, "adresse IP demandee une fois, toute seule");
+        check(host.codeHeaders.size() == 2 && host.codeHeaders[1].find("Wrong code") != std::string::npos,
+              "faute de frappe : le code est redemande (" + (host.codeHeaders.size() > 1 ? host.codeHeaders[1] : "") +
+                  ")");
+        check(controller.pairedSwitches().size() == 1, "Switch enregistree sur le PC");
+        check(host.files.count("pcs.txt") && host.files.count("device_id.txt"), "PC associe garde sur la Switch");
+        host.app = nullptr;
+    }
+
+    // Relance : connexion directe au PC associé (dernière IP), sans rien demander.
+    {
+        remote::SwitchApp app(host, so);
+        host.app = &app;
+        app.start();
+        auto frame = [&] {
+            app.update();
+            canvas.frame([&] { app.draw(); });
+        };
+        auto frames = [&](int n) {
+            for (int i = 0; i < n; ++i) {
+                frame();
+                sleepMs(5);
+            }
+        };
+        frame();
+        canvas.save("switch_lancement");
+        check(waitFor(frame, [&] { return app.connected() && app.model().online(); }, 10000),
+              "relance : connexion directe au PC associe (derniere IP)");
+        check(host.keyboardTitles.empty() && host.ipAsked == 1 && host.codeHeaders.size() == 2 && !app.connecting(),
+              "relance : connexion toute seule, sans rien demander (ni IP, ni code)");
+
+        // Jeux ajoutés depuis la Switch.
+        for (const auto& g : fx.games) {
+            check(!app.model().addGame(g, err).empty(), "ajout de " + g.name + " depuis la Switch " + err);
+        }
+        check(waitFor(frame, [&] { return settled(app.model(), 3); }, 20000), "statuts et images recus du PC");
+        frames(30);  // images reçues une par une
+        canvas.save("switch_les_jeux");
+
+        // Manette : A sur « Les jeux » -> curseur dans la liste ; A sur un jeu -> sa page ;
+        // B -> retour à la liste.
+        canvas.press(ImGuiKey_GamepadFaceDown);
+        frames(4);
+        check(app.screens().selected() == "all" && app.screens().depth() == 0, "A : curseur sur le premier jeu");
+        canvas.save("switch_les_jeux_curseur");
+        canvas.press(ImGuiKey_GamepadFaceDown);
+        frames(4);
+        check(app.screens().selected() == "all" && app.screens().depth() == 1, "A : page du jeu ouverte depuis la liste");
+        canvas.save("switch_jeu_page");
+        ui::buttons().back = true;
+        frames(3);
+        check(app.screens().depth() == 0, "B : retour a la liste");
+        canvas.press(ImGuiKey_GamepadDpadDown);
+        frames(3);
+        canvas.press(ImGuiKey_GamepadDpadDown);
+        frames(3);
+        canvas.press(ImGuiKey_GamepadFaceDown);
+        frames(4);
+        canvas.save("switch_jeu_conflit");
+        ui::buttons().back = true;
+        frames(3);
+
+        // "Envoyer vers le PC" sur Pixel Quest : la save va sur le PC.
+        const model::GameInfo* pixel = nullptr;
+        for (const auto& g : app.model().games()) {
+            if (g.name == "Pixel Quest") pixel = &g;
+        }
+        const std::string pixelId = pixel ? pixel->id : "";
+        app.model().sync(pixelId, model::SyncMode::Pull);
+        check(waitFor(frame,
+                      [&] {
+                          const model::GameInfo* g = app.model().find(pixelId);
+                          return g && g->pending == 0 && g->verdict == model::Verdict::UpToDate;
+                      },
+                      15000),
+              "« Envoyer vers le PC » depuis la Switch");
+        check(fs::exists(fx.root / "pc" / "PixelQuest" / "game.dat"), "save arrivee sur le PC");
+
+        app.screens().select("add", true);
+        frames(4);
+        canvas.save("switch_ajouter");
+        // "Forwarder (optionnel)" : liste des apps installées, puis "Pixel Quest".
+        app.screens().select("add");
+        for (int i = 0; i < 3; ++i) {
+            canvas.press(ImGuiKey_GamepadDpadDown);
+            frames(3);
+        }
+        canvas.press(ImGuiKey_GamepadFaceDown);
+        frames(8);
+        canvas.save("switch_forwarder");
+        for (int i = 0; i < 3; ++i) {
+            canvas.press(ImGuiKey_GamepadDpadDown);
+            frames(3);
+        }
+        canvas.press(ImGuiKey_GamepadFaceDown);
+        frames(5);
+        canvas.save("switch_forwarder_choisi");
+        // "Dossier sur le PC" : navigateur des dossiers du PC.
+        canvas.press(ImGuiKey_GamepadDpadDown);
+        frames(3);
+        canvas.press(ImGuiKey_GamepadFaceDown);
+        frames(8);
+        canvas.save("switch_dossiers_pc");
+        check(app.screens().depth() == 1, "dossiers du PC ouverts (sous-page)");
+        canvas.press(ImGuiKey_GamepadDpadLeft);
+        frames(4);
+        check(app.screens().depth() == 0 && app.screens().selected() == "add", "gauche dans une sous-page : retour, comme B");
+
+        app.screens().select("settings", true);
+        frames(4);
+        canvas.save("switch_parametres");
+
+        // Langue choisie sur la Switch : gardée sur la carte SD et envoyée au PC (langue commune).
+        auto pickLanguage = [&](ImGuiKey move) {
+            app.screens().select("settings", true);
+            frames(4);
+            canvas.press(ImGuiKey_GamepadFaceDown);  // « Language »
+            frames(4);
+            canvas.press(move);
+            frames(3);
+            canvas.press(ImGuiKey_GamepadFaceDown);
+            frames(12);
+        };
+        pickLanguage(ImGuiKey_GamepadDpadDown);  // English -> Français
+        check(std::string(i18n::language()) == "fr" && app.model().settings().language == "fr" &&
+                  host.files["settings.txt"].find("lang=fr\nlang_pending=0") != std::string::npos,
+              "langue choisie sur la Switch : francais, garde sur la carte SD et envoye au PC");
+        canvas.save("switch_parametres_fr");
+        app.screens().select("all", true);
+        frames(6);
+        canvas.save("switch_jeux_fr");
+        // B sur une fenêtre de confirmation : « Annuler » (la fenêtre se ferme, rien n'est fait).
+        {
+            bool yes = false;
+            app.screens().confirm("Test?", "B closes this window.", "Confirm", [&yes] { yes = true; });
+            frames(4);
+            const bool shown = app.screens().dialogOpen();
+            ui::buttons().back = true;
+            frames(4);
+            check(shown && !app.screens().dialogOpen() && !yes, "B sur une fenetre de confirmation : annule");
+        }
+        pickLanguage(ImGuiKey_GamepadDpadUp);  // Français -> English
+        check(std::string(i18n::language()) == "en" && app.model().settings().language == "en" &&
+                  host.files["settings.txt"].find("lang=en\nlang_pending=0") != std::string::npos,
+              "retour a l'anglais depuis la Switch");
+
+        // Navigation : « bas » en bas d'une page reste dans la page ; B et « gauche » reviennent
+        // sur la rubrique choisie ; dans la liste de gauche, « bas » change de rubrique.
+        auto where = [&] { return " (" + app.screens().selected() + ", zone " + std::to_string(ui::lastFocusZone()) + ")"; };
+        app.screens().select("all", true);
+        frames(4);
+        for (int i = 0; i < 12; ++i) {
+            canvas.press(ImGuiKey_GamepadDpadDown);
+            frames(2);
+        }
+        frames(4);
+        check(app.screens().selected() == "all" && ui::lastFocusZone() == 2,
+              "bas sous le dernier jeu : on reste dans la liste des jeux" + where());
+        ui::buttons().back = true;
+        frames(4);
+        check(app.screens().selected() == "all" && ui::lastFocusZone() == 1, "B : retour sur « Les jeux »" + where());
+        canvas.press(ImGuiKey_GamepadDpadRight);
+        frames(4);
+        check(app.screens().selected() == "all" && ui::lastFocusZone() == 1,
+              "droite depuis la liste de gauche : ne rentre pas dans la rubrique" + where());
+        canvas.press(ImGuiKey_GamepadFaceDown);
+        frames(4);
+        check(ui::lastFocusZone() == 2, "A : rentre dans la rubrique" + where());
+        // Appuis répétés ; faux si le curseur est passé à gauche, même une seule image.
+        auto pressStaying = [&](ImGuiKey key, int count) {
+            bool stayed = true;
+            for (int i = 0; i < count; ++i) {
+                canvas.press(key);
+                for (int f = 0; f < 2; ++f) {
+                    frames(1);
+                    if (ui::lastFocusZone() != 2) stayed = false;
+                }
+            }
+            frames(30);  // fin du défilement doux
+            return stayed && ui::lastFocusZone() == 2;
+        };
+        check(pressStaying(ImGuiKey_GamepadDpadUp, 4) && app.screens().selected() == "all",
+              "haut sur le premier jeu : on reste dans la liste des jeux, sans passer a gauche" + where());
+
+        app.screens().select("add", true);
+        frames(4);
+        check(pressStaying(ImGuiKey_GamepadDpadUp, 4) && app.screens().selected() == "add" &&
+                  app.screens().pageAtTop(),
+              "haut en haut de page : on reste dans la page, sans passer a gauche" + where());
+        check(pressStaying(ImGuiKey_GamepadLStickDown, 25) && app.screens().selected() == "add",
+              "stick en bas en fin de page : on reste dans la page" + where());
+        check(app.screens().pageAtBottom(), "stick en bas : la page defile jusqu'en bas (tout est visible)");
+        check(pressStaying(ImGuiKey_GamepadLStickUp, 25) && app.screens().pageAtTop(),
+              "stick en haut : la page remonte tout en haut" + where());
+        check(pressStaying(ImGuiKey_GamepadDpadDown, 25) && app.screens().pageAtBottom(),
+              "bas en fin de page : on reste dans la page, qui defile jusqu'en bas" + where());
+        canvas.save("switch_bas_fin_de_page");
+        canvas.press(ImGuiKey_GamepadDpadLeft);
+        frames(5);
+        check(app.screens().selected() == "add" && ui::lastFocusZone() == 1,
+              "gauche : retour sur la rubrique choisie, pas sur sa voisine" + where());
+        // Paramètres : descendre tout en bas puis remonter tout en haut reste dans la page.
+        app.screens().select("settings", true);
+        frames(4);
+        check(pressStaying(ImGuiKey_GamepadDpadDown, 25) && app.screens().selected() == "settings" &&
+                  app.screens().pageAtBottom(),
+              "parametres : bas jusqu'en fin de page" + where());
+        check(pressStaying(ImGuiKey_GamepadDpadUp, 30) && app.screens().selected() == "settings" &&
+                  app.screens().pageAtTop(),
+              "parametres : haut jusqu'en haut, on reste dans les parametres" + where());
+        check(pressStaying(ImGuiKey_GamepadLStickUp, 10) && app.screens().selected() == "settings",
+              "parametres : stick en haut, on reste dans les parametres" + where());
+        // Croix maintenue (répétition), comme sur la console : en bas, puis tout en haut.
+        auto holdStaying = [&](ImGuiKey key, int count) {
+            bool stayed = true;
+            ImGui::GetIO().AddKeyEvent(key, true);
+            for (int f = 0; f < count; ++f) {
+                frames(1);
+                if (ui::lastFocusZone() != 2 || app.screens().selected() != "settings") stayed = false;
+            }
+            ImGui::GetIO().AddKeyEvent(key, false);
+            frames(30);  // fin du défilement doux
+            return stayed && ui::lastFocusZone() == 2 && app.screens().selected() == "settings";
+        };
+        check(holdStaying(ImGuiKey_GamepadDpadDown, 120) && app.screens().pageAtBottom(),
+              "parametres : bas maintenu jusqu'en fin de page" + where());
+        check(holdStaying(ImGuiKey_GamepadDpadUp, 120) && app.screens().pageAtTop(),
+              "parametres : haut maintenu jusqu'en haut, on reste dans les parametres" + where());
+        // Après un choix (sous-page des options) : retour, puis tout en haut.
+        canvas.press(ImGuiKey_GamepadFaceDown);
+        frames(4);
+        check(app.screens().depth() == 1, "parametres : choix de la langue ouvert" + where());
+        ui::buttons().back = true;
+        frames(4);
+        check(app.screens().depth() == 0 && holdStaying(ImGuiKey_GamepadDpadUp, 60),
+              "parametres : retour du choix puis haut maintenu, on reste dans les parametres" + where());
+        // Entrée par la liste de gauche (A sur « Paramètres »), puis haut.
+        ui::buttons().back = true;
+        frames(4);
+        check(ui::lastFocusZone() == 1 && app.screens().selected() == "settings", "B : sur « Parametres » a gauche" + where());
+        canvas.press(ImGuiKey_GamepadFaceDown);
+        frames(4);
+        check(holdStaying(ImGuiKey_GamepadDpadUp, 60), "parametres : entre avec A puis haut maintenu" + where());
+        // Stick tenu vers le haut qui glisse un peu à gauche (cause du retour sur « Jeux ») : comme
+        // sur la console, croix et stick passent par DirectionFilter.
+        {
+            ui::DirectionFilter filter;
+            auto feed = [&](unsigned held) {
+                const unsigned d = filter.update(held);
+                ImGuiIO& io = ImGui::GetIO();
+                io.AddKeyEvent(ImGuiKey_GamepadDpadUp, (d & ui::kDirUp) != 0);
+                io.AddKeyEvent(ImGuiKey_GamepadDpadDown, (d & ui::kDirDown) != 0);
+                io.AddKeyEvent(ImGuiKey_GamepadDpadLeft, (d & ui::kDirLeft) != 0);
+                io.AddKeyEvent(ImGuiKey_GamepadDpadRight, (d & ui::kDirRight) != 0);
+            };
+            bool stayed = true;
+            auto run = [&](unsigned held, int count) {
+                for (int f = 0; f < count; ++f) {
+                    feed(held);
+                    frames(1);
+                    if (ui::lastFocusZone() != 2 || app.screens().selected() != "settings") stayed = false;
+                }
+            };
+            run(ui::kDirDown, 90);
+            run(ui::kDirUp, 30);
+            run(ui::kDirUp | ui::kDirLeft, 20);  // le stick glisse vers la gauche
+            run(ui::kDirUp, 10);
+            run(ui::kDirUp | ui::kDirLeft, 20);
+            run(ui::kDirLeft, 2);                // relâché en passant par la gauche
+            run(0, 30);                          // fin du défilement doux
+            check(stayed && app.screens().pageAtTop(),
+                  "parametres : stick vers le haut qui glisse a gauche, on reste dans les parametres" + where());
+            run(ui::kDirLeft, 2);
+            run(0, 4);
+            check(ui::lastFocusZone() == 1 && app.screens().selected() == "settings",
+                  "gauche franc : retour sur « Parametres » a gauche" + where());
+            canvas.press(ImGuiKey_GamepadFaceDown);
+            frames(4);
+        }
+        {
+            ui::DirectionFilter f;
+            const bool a = f.update(ui::kDirUp) == ui::kDirUp && f.update(ui::kDirUp | ui::kDirLeft) == ui::kDirUp &&
+                           f.update(ui::kDirLeft) == 0 && f.update(0) == 0 && f.update(ui::kDirLeft) == ui::kDirLeft;
+            ui::DirectionFilter g;
+            const bool b = g.update(ui::kDirDown | ui::kDirRight) == ui::kDirDown && g.update(0) == 0 &&
+                           g.update(ui::kDirRight) == ui::kDirRight && g.update(ui::kDirRight | ui::kDirDown) == ui::kDirRight;
+            check(a && b, "une seule direction a la fois ; une direction ajoutee en cours de route est ignoree");
+        }
+        app.screens().select("add", true);
+        frames(4);
+        canvas.press(ImGuiKey_GamepadDpadDown);
+        frames(3);
+        ui::buttons().back = true;
+        frames(5);
+        check(app.screens().selected() == "add" && ui::lastFocusZone() == 1, "B : retour sur la rubrique choisie" + where());
+        canvas.press(ImGuiKey_GamepadDpadDown);
+        frames(5);
+        check(app.screens().selected() == "x:connect", "dans la liste de gauche, bas passe a la rubrique suivante (" + app.screens().selected() + ")");
+        frames(2);
+        canvas.save("switch_connexion");
+
+        // Coupure du PC (app PC fermée puis rouverte) : la Switch se reconnecte toute seule.
+        server.stop();
+        check(waitFor(frame, [&] { return !app.connected(); }, 15000), "coupure du PC detectee");
+        frames(3);
+        canvas.save("switch_reconnexion");
+        // Hors ligne : les jeux restent affichés (dernier état connu), les réglages du PC sont grisés.
+        check(!app.model().offlineSince().empty() && !app.model().games().empty() &&
+                  host.files.count("offline.txt") && host.files["offline.txt"].find("Dusklight") != std::string::npos,
+              "hors ligne : dernier etat garde (offline.txt)");
+        app.screens().select("all", true);
+        frames(6);
+        canvas.save("switch_hors_ligne");
+        app.screens().select("settings", true);
+        frames(4);
+        canvas.save("switch_parametres_hors_ligne");
+        check(holdStaying(ImGuiKey_GamepadDpadDown, 60) && holdStaying(ImGuiKey_GamepadDpadUp, 90),
+              "hors ligne : parametres, haut et bas maintenus restent dans la page" + where());
+        check(pressStaying(ImGuiKey_GamepadDpadUp, 6) && app.screens().selected() == "settings",
+              "hors ligne : parametres, haut en haut de page reste dans la page" + where());
+        check(server.start(controller, "127.0.0.1", ports.control, "PC de test", err), "app PC relancee " + err);
+        check(waitFor(frame, [&] { return app.connected() && app.model().online(); }, 20000),
+              "reconnexion automatique, sans rien toucher");
+
+        // « Déconnecter » dans les paramètres du PC : la Switch oublie ce PC et ne réessaie plus.
+        controller.forgetSwitch(app.identity().id);
+        check(waitFor(frame, [&] { return !app.connected() && app.knownPcs().empty(); }, 15000),
+              "« Deconnecter » sur le PC : la Switch est deconnectee et oublie ce PC");
+        frames(20);
+        check(!app.connecting() && app.lastError().find("unpaired") != std::string::npos,
+              "plus de reconnexion automatique (" + app.lastError() + ")");
+        canvas.save("switch_deconnectee_par_le_pc");
+        server.stop();
+        stopTick = true;
+        ticker.join();
+        controller.stop();
+        host.app = nullptr;
+    }
+    stopTick = true;
+    if (ticker.joinable()) ticker.join();
+
+    // Lancement sans le PC : les jeux et leurs images sont relus depuis la carte SD.
+    {
+        size_t iconFiles = 0;
+        for (const auto& [name, data] : host.files) iconFiles += name.rfind("icon_", 0) == 0 ? 1 : 0;
+        so.autoConnect = false;
+        remote::SwitchApp app(host, so);
+        host.app = &app;
+        app.start();
+        for (int i = 0; i < 4; ++i) {
+            app.update();
+            canvas.frame([&] { app.draw(); });
+        }
+        const auto& games = app.model().games();
+        bool icons = !games.empty();
+        bool verdicts = !games.empty();
+        for (const auto& g : games) {
+            icons = icons && (g.iconVersion == 0 || app.model().icon(g.id) != nullptr);
+            verdicts = verdicts && g.verdict != model::Verdict::Unknown && g.swKnown && g.pcKnown;
+        }
+        check(verdicts, "lancement sans le PC : etats des jeux connus (pas « PC non connecte »), meme si le PC "
+                        "a coupe en premier");
+        check(app.screens().selected() == "all" && games.size() == 3 && !app.model().offlineSince().empty(),
+              "lancement sans le PC : liste des jeux affichee tout de suite (dernier etat connu)");
+        check(icons && iconFiles >= 1, "lancement sans le PC : images relues depuis la carte SD (" +
+                                           std::to_string(iconFiles) + " fichiers)");
+        canvas.save("switch_lancement_hors_ligne");
+
+        // Hors ligne, A sur un jeu : sa page s'ouvre et le curseur y reste, même si tout y est grisé ;
+        // on peut la parcourir jusqu'en bas, puis B revient à la liste des jeux.
+        auto run = [&](int n) {
+            for (int i = 0; i < n; ++i) {
+                app.update();
+                canvas.frame([&] { app.draw(); });
+            }
+        };
+        bool stayed = true;
+        auto runInPage = [&](int n) {
+            for (int i = 0; i < n; ++i) {
+                run(1);
+                if (ui::lastFocusZone() != 2) stayed = false;
+            }
+        };
+        app.screens().select("all", true);
+        run(4);
+        canvas.press(ImGuiKey_GamepadFaceDown);
+        runInPage(8);
+        const bool opened = app.screens().depth() == 1;
+        int smoothFrames = 0;  // le plus d'images pendant lesquelles un seul appui fait bouger la page
+        for (int i = 0; i < 15; ++i) {
+            canvas.press(ImGuiKey_GamepadDpadDown);
+            float last = app.screens().pageScroll();
+            int moving = 0;
+            for (int f = 0; f < 20; ++f) {
+                runInPage(1);
+                const float y = app.screens().pageScroll();
+                if (y != last) ++moving;
+                last = y;
+            }
+            smoothFrames = std::max(smoothFrames, moving);
+        }
+        check(opened && stayed && app.screens().pageAtBottom(),
+              "hors ligne : A sur un jeu ouvre sa page, le curseur y reste et la parcourt jusqu'en bas (zone " +
+                  std::to_string(ui::lastFocusZone()) + ", profondeur " + std::to_string(app.screens().depth()) + ")");
+        check(smoothFrames >= 4, "defilement doux : un appui fait glisser la page sur plusieurs images, sans saut (" +
+                                     std::to_string(smoothFrames) + " images)");
+        canvas.save("switch_jeu_hors_ligne");
+
+        // Glissé du doigt vers le bas puis lâché : la page suit le doigt, puis continue sur son élan
+        // en ralentissant, sans ouvrir l'élément sous le doigt.
+        {
+            ImGuiIO& io = ImGui::GetIO();
+            const float before = app.screens().pageScroll();
+            io.AddMousePosEvent(800.0f, 250.0f);
+            io.AddMouseButtonEvent(0, true);
+            run(1);
+            for (int i = 1; i <= 8; ++i) {
+                io.AddMousePosEvent(800.0f, 250.0f + 12.0f * static_cast<float>(i));
+                run(1);
+            }
+            io.AddMouseButtonEvent(0, false);
+            run(1);
+            const float released = app.screens().pageScroll();
+            float last = released;
+            int coasting = 0;
+            for (int f = 0; f < 120; ++f) {
+                run(1);
+                const float y = app.screens().pageScroll();
+                if (y != last) ++coasting;
+                last = y;
+            }
+            io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
+            run(2);
+            check(released < before && last < released && coasting >= 5 && app.screens().depth() == 1,
+                  "glisse du doigt : la page suit le doigt puis continue sur son elan (" + std::to_string(before) + " -> " +
+                      std::to_string(released) + " -> " + std::to_string(last) + ", " + std::to_string(coasting) +
+                      " images)");
+        }
+        ui::buttons().back = true;
+        run(4);
+        check(app.screens().depth() == 0 && ui::lastFocusZone() == 2, "hors ligne : B revient a la liste des jeux");
+        host.app = nullptr;
+    }
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    pc::setupConsole();
+    const auto args = pc::utf8Args(argc, argv);
+    if (args.size() < 2) {
+        std::cout << "Usage : mistyfile-uitest <dossier de sortie>" << std::endl;
+        return 2;
+    }
+    g_out = pc::normalizeDir(pc::pathFromUtf8(args[1]));
+    std::error_code ec;
+    fs::remove_all(g_out, ec);
+    fs::create_directories(g_out);
+    std::string err;
+    net::init(err);
+    runPc(g_out / "work");
+    runSwitch(g_out / "work");
+    net::cleanup();
+    std::cout << std::endl << (g_failures == 0 ? "TOUT EST OK" : std::to_string(g_failures) + " ECHEC(S)") << std::endl;
+    return g_failures == 0 ? 0 : 1;
+}
