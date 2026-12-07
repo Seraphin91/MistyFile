@@ -1,0 +1,32 @@
+# Compilation PC (CMake / CLion)
+build/
+build-*/
+cmake-build-*/
+out/
+
+# Compilation Switch (devkitPro)
+switch/build/
+*.nro
+*.nacp
+*.elf
+*.map
+*.lst
+
+# Éditeurs
+.idea/
+.vscode/
+.vs/
+*.user
+
+# Système
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# Fichiers temporaires
+*.tmp
+*.log
+*.stackdump
+
+# Paquets de release (tools/package_release.ps1)
+dist/

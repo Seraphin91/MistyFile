@@ -1,0 +1,8 @@
+# Fins de ligne normalisées dans le dépôt (Windows et Linux/macOS).
+* text=auto
+
+# Fichiers binaires : jamais modifiés.
+*.png binary
+*.jpg binary
+*.ico binary
+*.rgba binary
