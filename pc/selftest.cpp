@@ -1009,8 +1009,10 @@ int main(int argc, char** argv) {
     pc::Config cfg;
     cfg.app.pcName = "Mon PC";
     cfg.app.backupsToKeep = 7;
+    cfg.app.homeMode = "cloud";
     pc::GameConfig g = dusklight;
     g.name = u8"Zelda \u2013 \u00c9p\u00e9e";
+    g.backupsKeep = 2;
     cfg.games = {g, official};
     const fs::path cfgFile = work / "config.ini";
     check(cfg.save(cfgFile, err), "enregistrement " + err);
@@ -1020,6 +1022,8 @@ int main(int argc, char** argv) {
               loaded.games[0].pcDir == g.pcDir && loaded.games[1].loc.kind == agent::Location::Kind::Official &&
               loaded.games[1].loc.userId == userId && loaded.app.backupsToKeep == 7,
           "relecture identique (accents compris)");
+    check(loaded.games[0].backupsKeep == 2 && loaded.games[1].backupsKeep == -1 && loaded.app.homeMode == "cloud",
+          "copies propres a un jeu et dernier mode de l'accueil relus");
 
     // --- Pilotage depuis la Switch (connexion "contrôle") : le contrôleur de l'app PC,
     // son serveur, la fausse Switch (connexion agent) et le modèle de l'app Switch.
@@ -1286,6 +1290,21 @@ int main(int argc, char** argv) {
 
         check(rm.updateGame(id, "name", {"Dusk"}, err) && game() && game()->name == "Dusk", "renomme depuis la Switch");
         check(!rm.updateGame(id, "pc", {"C:\\"}, err) && !err.empty(), "dossier PC dangereux refuse");
+        // Copies de sécurité propres au jeu : choisies sur la Switch, gardées par le PC, renvoyées à la Switch.
+        check(game() && game()->backupsKeep == -1, "copies du jeu : reglage general au depart");
+        err.clear();
+        check(rm.updateGame(id, "backups", {"2"}, err) && game() && game()->backupsKeep == 2,
+              "copies du jeu choisies depuis la Switch (2) " + err);
+        {
+            bool allRefused = true;
+            for (const char* bad : {"101", "-2", "abc", "", "1.5", "0x5", "9999"}) {
+                allRefused = allRefused && !rm.updateGame(id, "backups", {bad}, err);
+            }
+            check(allRefused && game() && game()->backupsKeep == 2, "copies du jeu : valeurs invalides refusees");
+        }
+        check(rm.updateGame(id, "backups", {"0"}, err) && game() && game()->backupsKeep == 0, "copies du jeu : aucune");
+        check(rm.updateGame(id, "backups", {"-1"}, err) && game() && game()->backupsKeep == -1,
+              "copies du jeu : retour au reglage general");
         model::Settings settings = rm.settings();
         settings.backupsToKeep = 4;
         check(rm.setSettings(settings, err) && rm.settings().backupsToKeep == 4, "reglages changes depuis la Switch");

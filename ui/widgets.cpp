@@ -516,6 +516,28 @@ void drawGlyph(ImDrawList* dl, Glyph glyph, const ImVec2& c, float size, ImU32 c
             dl->AddCircleFilled(ImVec2(c.x + s * 0.55f, c.y + s * 0.2f), s * 0.32f, color);
             break;
         }
+        case Glyph::Wifi: {
+            // Réseau sans fil : un point et trois arcs au-dessus.
+            const ImVec2 o(c.x, c.y + s * 0.62f);
+            const float a0 = -3.14159265f * 0.75f, a1 = -3.14159265f * 0.25f;
+            for (int i = 1; i <= 3; ++i) {
+                dl->PathArcTo(o, s * 0.42f * static_cast<float>(i), a0, a1, 24);
+                dl->PathStroke(color, th * 1.5f);
+            }
+            dl->AddCircleFilled(o, th * 1.8f, color);
+            break;
+        }
+        case Glyph::Home: {
+            // Maison : toit en pointe, murs, porte.
+            const float top = c.y - s * 0.8f, eave = c.y - s * 0.1f, bottom = c.y + s * 0.75f;
+            dl->AddLine(ImVec2(c.x - s * 0.9f, eave + s * 0.08f), ImVec2(c.x, top), color, th);
+            dl->AddLine(ImVec2(c.x, top), ImVec2(c.x + s * 0.9f, eave + s * 0.08f), color, th);
+            dl->AddLine(ImVec2(c.x - s * 0.62f, eave - s * 0.15f), ImVec2(c.x - s * 0.62f, bottom), color, th);
+            dl->AddLine(ImVec2(c.x + s * 0.62f, eave - s * 0.15f), ImVec2(c.x + s * 0.62f, bottom), color, th);
+            dl->AddLine(ImVec2(c.x - s * 0.62f, bottom), ImVec2(c.x + s * 0.62f, bottom), color, th);
+            dl->AddRectFilled(ImVec2(c.x - s * 0.18f, c.y + s * 0.2f), ImVec2(c.x + s * 0.18f, bottom), color);
+            break;
+        }
     }
 }
 

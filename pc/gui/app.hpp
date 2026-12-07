@@ -8,6 +8,7 @@
 
 #include "control_server.hpp"
 #include "controller.hpp"
+#include "home.hpp"
 #include "screens.hpp"
 #include "win_dialogs.hpp"
 
@@ -49,9 +50,15 @@ public:
     void destroyTexture(ImTextureID id) override;
 
 private:
+    // Écran affiché : l'accueil, ou l'un des deux modes. Le serveur pour la Switch tourne
+    // dans tous les cas : une Switch peut se connecter même si l'accueil est affiché.
+    enum class View { Home, Local, Cloud };
+
     void drawLogPage();
     void drawSettingsExtra();
     void watchPairing();
+    void openMode(ui::AppMode mode);
+    void goHome();
 
     HWND hwnd_ = nullptr;
     ID3D11Device* device_ = nullptr;
@@ -59,6 +66,8 @@ private:
     pc::Controller controller_;
     pc::ControlServer control_;
     std::unique_ptr<ui::Screens> screens_;
+    std::unique_ptr<ui::Home> home_;
+    View view_ = View::Home;
     bool started_ = false;
     bool closeConfirmed_ = false;
     std::string controlError_;

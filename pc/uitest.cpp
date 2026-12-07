@@ -294,8 +294,29 @@ void runPc(const fs::path& work) {
     Canvas canvas(1180, 760, ui::Device::Pc, 17.0f);
     TestPlatform platform(true);
     {
+        // Accueil (choix du mode) et page d'attente de Google Drive.
+        ui::Home home(platform);
+        home.setVersion("0.5.0");
+        home.focus(ui::AppMode::Local);
+        ui::AppMode chosen = ui::AppMode::Cloud;
+        bool picked = false;
+        for (int i = 0; i < 3; ++i) canvas.frame([&] { picked = home.draw(chosen) || picked; });
+        check(!picked, "PC : accueil affiche, rien de choisi tout seul");
+        canvas.save("pc_accueil");
+        canvas.press(ImGuiKey_GamepadFaceDown);
+        for (int i = 0; i < 3; ++i) canvas.frame([&] { picked = home.draw(chosen) || picked; });
+        check(picked && chosen == ui::AppMode::Local, "PC : A choisit la case qui a le curseur (reseau local)");
+        bool back = false;
+        for (int i = 0; i < 3; ++i) canvas.frame([&] { back = home.drawCloudSoon() || back; });
+        check(!back, "PC : page d'attente Google Drive affichee");
+        canvas.save("pc_drive_bientot");
+        home.releaseTextures();
+    }
+    {
         ui::Screens screens(controller, platform);
         screens.setVersion("0.5.0");
+        bool wentHome = false;
+        screens.setHomeHandler([&wentHome] { wentHome = true; });
         auto frames = [&](int n) {
             for (int i = 0; i < n; ++i) {
                 controller.tick();
@@ -310,6 +331,15 @@ void runPc(const fs::path& work) {
         screens.select("game:" + controller.games()[2].id);
         frames(3);
         canvas.save("pc_jeu_conflit");
+        // Bas de la page du jeu : réglages, dont les copies de sécurité propres au jeu.
+        ImGui::GetIO().AddMousePosEvent(800.0f, 450.0f);
+        for (int i = 0; i < 6; ++i) {
+            ImGui::GetIO().AddMouseWheelEvent(0.0f, -5.0f);
+            frames(2);
+        }
+        frames(10);
+        canvas.save("pc_jeu_reglages");
+        ImGui::GetIO().AddMousePosEvent(-FLT_MAX, -FLT_MAX);
         screens.select("add");
         frames(3);
         canvas.save("pc_ajouter");
@@ -339,6 +369,7 @@ void runPc(const fs::path& work) {
         canvas.save("pc_parametres_fr");
         fr.language = "en";
         check(controller.setSettings(fr, err) && std::string(i18n::language()) == "en", "PC : retour a l'anglais");
+        check(!wentHome, "PC : pas de retour a l'accueil tout seul");
         screens.releaseTextures();
     }
     controller.stop();
@@ -388,8 +419,10 @@ public:
         return ui::SoftRenderer::createTexture(w, h, rgba);
     }
     void destroyTexture(ImTextureID id) override { ui::SoftRenderer::destroyTexture(id); }
+    void setGameBackups(const std::map<std::string, int>& byLocation) override { gameBackups = byLocation; }
 
     // Fichiers de l'app sur la "carte SD" (vide : premier lancement).
+    std::map<std::string, int> gameBackups;  // copies propres aux jeux, reçues par la console
     std::map<std::string, std::string> files;
     int ipAsked = 0;
     std::vector<std::string> codeHeaders;
@@ -449,6 +482,14 @@ void runSwitch(const fs::path& work) {
             app.update();
             canvas.frame([&] { app.draw(); });
         };
+        // Accueil d'abord : rien ne se connecte et rien n'est demandé avant le choix du mode.
+        for (int i = 0; i < 4; ++i) frame();
+        check(app.atHome() && !app.connecting() && host.ipAsked == 0,
+              "premier lancement : accueil, aucune connexion avant le choix du mode");
+        canvas.save("switch_accueil");
+        canvas.press(ImGuiKey_GamepadFaceDown);  // curseur sur « Réseau local » au 1er lancement
+        frame();
+        check(app.localMode(), "accueil : A sur « Reseau local » (curseur dessus au premier lancement)");
         frame();
         canvas.save("switch_premier_lancement");
         if (waitFor(frame, [&] { return app.connecting(); }, 3000)) {
@@ -465,6 +506,65 @@ void runSwitch(const fs::path& work) {
         check(host.files.count("pcs.txt") && host.files.count("device_id.txt"), "PC associe garde sur la Switch");
         host.app = nullptr;
     }
+
+    // Accueil : B depuis la liste de gauche y revient (connexion au PC fermée) ; la case Google
+    // Drive ouvre la page d'attente ; la dernière case choisie est retenue sur la carte SD.
+    {
+        remote::SwitchApp app(host, so);
+        host.app = &app;
+        app.start();
+        auto frame = [&] {
+            app.update();
+            canvas.frame([&] { app.draw(); });
+        };
+        auto frames = [&](int n) {
+            for (int i = 0; i < n; ++i) frame();
+        };
+        frames(4);
+        check(app.atHome() && !app.connecting(), "relance : accueil, pas de connexion avant le choix");
+        canvas.press(ImGuiKey_GamepadFaceDown);
+        check(waitFor(frame, [&] { return app.connected() && app.model().online() && !app.model().status().busy; },
+                      15000),
+              "accueil, reseau local : connexion au PC associe");
+        frames(4);
+        for (int i = 0; i < 3 && !app.atHome(); ++i) {  // page -> liste de gauche -> accueil
+            ui::buttons().back = true;
+            frames(4);
+        }
+        check(app.atHome() && !app.connected() && !app.connecting(), "B depuis la liste : accueil, connexion fermee");
+        frames(30);
+        check(!app.connecting() && !app.connected(), "a l'accueil : pas de reconnexion toute seule");
+        canvas.press(ImGuiKey_GamepadDpadLeft);
+        frames(3);
+        canvas.press(ImGuiKey_GamepadFaceDown);
+        frames(4);
+        check(!app.atHome() && !app.localMode(), "case Google Drive : page d'attente");
+        check(host.files["settings.txt"].find("mode=cloud") != std::string::npos, "dernier mode garde sur la carte SD");
+        canvas.save("switch_drive_bientot");
+        ui::buttons().back = true;
+        frames(4);
+        check(app.atHome(), "B sur la page d'attente : retour a l'accueil");
+        canvas.save("switch_accueil_drive");
+        host.app = nullptr;
+    }
+    {
+        remote::SwitchApp app(host, so);
+        host.app = &app;
+        app.start();
+        for (int i = 0; i < 4; ++i) {
+            app.update();
+            canvas.frame([&] { app.draw(); });
+        }
+        canvas.press(ImGuiKey_GamepadFaceDown);
+        for (int i = 0; i < 3; ++i) {
+            app.update();
+            canvas.frame([&] { app.draw(); });
+        }
+        check(!app.atHome() && !app.localMode() && !app.connecting(),
+              "relance : curseur sur la derniere case choisie (Google Drive)");
+        host.app = nullptr;
+    }
+    so.home = false;  // suite des tests : directement le mode local
 
     // Relance : connexion directe au PC associé (dernière IP), sans rien demander.
     {
@@ -495,6 +595,26 @@ void runSwitch(const fs::path& work) {
         check(waitFor(frame, [&] { return settled(app.model(), 3); }, 20000), "statuts et images recus du PC");
         frames(30);  // images reçues une par une
         canvas.save("switch_les_jeux");
+
+        // Copies propres à un jeu (choisies dans sa page) : la console les applique à ses propres copies.
+        {
+            const model::GameInfo* official = nullptr;
+            for (const auto& g : app.model().games()) {
+                if (g.official) official = &g;
+            }
+            const std::string officialId = official ? official->id : "";
+            agent::Location loc;
+            loc.kind = agent::Location::Kind::Official;
+            loc.titleId = official ? official->titleId : "";
+            loc.userId = official ? official->userId : "";
+            check(official && app.model().updateGame(officialId, "backups", {"2"}, err), "copies du jeu choisies (2) " + err);
+            frames(3);
+            check(host.gameBackups.size() == 1 && host.gameBackups.count(loc.key()) && host.gameBackups[loc.key()] == 2,
+                  "copies du jeu : la console garde 2 copies pour cette save");
+            check(app.model().updateGame(officialId, "backups", {"-1"}, err), "copies du jeu : reglage general " + err);
+            frames(3);
+            check(host.gameBackups.empty(), "copies du jeu : retour au reglage de la Switch");
+        }
 
         // Manette : A sur « Les jeux » -> curseur dans la liste ; A sur un jeu -> sa page ;
         // B -> retour à la liste.

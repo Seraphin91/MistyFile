@@ -357,6 +357,7 @@ void Controller::rebuild() {
         auto icon = icons_.find(g.id);
         info.iconVersion = icon == icons_.end() ? 0 : icon->second.version;
         info.iconSource = g.iconSource;
+        info.backupsKeep = g.backupsKeep;
         games_.push_back(std::move(info));
     }
     status_.revision = ++revision_;
@@ -438,7 +439,7 @@ void Controller::syncGame(const std::string& id, Mode mode) {
     if (!g || !configuredForSync(*g)) return;
     const GameConfig copy = *g;
     const fs::path backupDir = backupDirFor(id);
-    const int keep = cfg_.app.backupsToKeep;
+    const int keep = copy.backupsKeep >= 0 ? copy.backupsKeep : cfg_.app.backupsToKeep;  // propre au jeu, sinon général
     states_[id].pending++;
     states_[id].lastMessage.clear();
     touch();
@@ -499,6 +500,22 @@ bool Controller::updateGame(const std::string& id, const std::string& key, const
     if (!g) {
         err = tr("Game not found");
         return false;
+    }
+    // Copies de sécurité propres au jeu : "-1" (réglage général) à 100. Possible pendant un
+    // transfert : celui en cours garde le nombre qu'il avait au départ.
+    if (key == "backups" && values.size() == 1) {
+        const std::string& v = values[0];
+        const bool number = !v.empty() && v.size() <= 3 &&
+                            (v == "-1" || std::all_of(v.begin(), v.end(), [](char ch) { return ch >= '0' && ch <= '9'; }));
+        const int n = number ? std::atoi(v.c_str()) : -2;
+        if (n < -1 || n > kMaxBackups) {
+            err = tr("Invalid number of backups (0 to 100)");
+            return false;
+        }
+        g->backupsKeep = n;
+        saveConfig();
+        touch();
+        return true;
     }
     if (states_[id].pending > 0) {
         err = tr("Wait until this game's transfer is finished");
@@ -562,6 +579,13 @@ void Controller::removeGame(const std::string& id) {
     fs::remove(iconFile(id), ec);
     saveConfig();
     touch();
+}
+
+void Controller::setHomeMode(const std::string& mode) {
+    const std::string m = mode == "cloud" ? "cloud" : "local";
+    if (cfg_.app.homeMode == m) return;
+    cfg_.app.homeMode = m;
+    saveConfig();
 }
 
 bool Controller::setSettings(const model::Settings& s, std::string& err) {

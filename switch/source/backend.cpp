@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <ctime>
+#include <map>
 #include <memory>
 
 #include "i18n.hpp"
@@ -17,12 +18,24 @@ const std::string kTmpDir = kAppDir + "/tmp";
 
 namespace {
 size_t g_backupsToKeep = 5;
-}
+std::map<std::string, size_t> g_gameBackups;  // emplacement (Location::key()) -> nombre propre au jeu
+bool g_keepOne = false;                        // restauration : la save actuelle est toujours gardée
+}  // namespace
 void setBackupsToKeep(size_t n) { g_backupsToKeep = n; }
 size_t backupsToKeep() { return g_backupsToKeep; }
+void setGameBackups(std::map<std::string, size_t> byLocation) { g_gameBackups = std::move(byLocation); }
 
 using sb::agent::Location;
 using sb::proto::Response;
+
+namespace {
+// Copies gardées pour cet emplacement : nombre propre au jeu, sinon réglage de la Switch.
+size_t keepFor(const Location& loc) {
+    const auto it = g_gameBackups.find(loc.key());
+    const size_t n = it != g_gameBackups.end() ? it->second : g_backupsToKeep;
+    return g_keepOne ? std::max<size_t>(n, 1) : n;
+}
+}  // namespace
 
 namespace {
 std::function<sb::Progress(const std::string&)> g_progressHook;
@@ -123,8 +136,8 @@ bool installSd(const Location& loc, const std::string& srcDir, std::string& note
         return false;
     }
     if (had) {
-        pruneSubdirs(keyDir, backupsToKeep());
-        note = backupsToKeep() > 0 ? sb::trf("Old save data kept in {0}", backup)
+        pruneSubdirs(keyDir, keepFor(loc));
+        note = keepFor(loc) > 0 ? sb::trf("Old save data kept in {0}", backup)
                                    : std::string(sb::tr("Backups are off: the old save data was not kept."));
     } else {
         note.clear();  // pas de save avant
@@ -188,8 +201,8 @@ bool installOfficial(const Location& loc, const std::string& srcDir, std::string
     appletEndBlockingHomeButton();
     if (ok) {
         // Jamais en cas d'échec : la copie peut être la seule save restante.
-        pruneSubdirs(keyDir, backupsToKeep());
-        note = backupsToKeep() > 0 ? sb::trf("Old save data kept in {0}", backup)
+        pruneSubdirs(keyDir, keepFor(loc));
+        note = keepFor(loc) > 0 ? sb::trf("Old save data kept in {0}", backup)
                                    : std::string(sb::tr("Backups are off: the old save data was not kept."));
     }
     return ok;
@@ -455,11 +468,10 @@ bool restoreBackup(const BackupSet& set, const std::string& copy, std::string& b
               writer.finish();
     if (ok) {
         // La save actuelle est toujours mise de côté, même si les copies sont désactivées.
-        const size_t keep = backupsToKeep();
-        if (keep == 0) setBackupsToKeep(1);
+        g_keepOne = true;
         std::vector<sb::Entry> copied;
         ok = hashDir(tmp, copied, digest, err) && installTree(set.loc, tmp, digest, backupNote, err);
-        setBackupsToKeep(keep);
+        g_keepOne = false;
     }
     removeTree(tmp);
     return ok;

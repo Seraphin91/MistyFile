@@ -2,6 +2,15 @@
 
 Les numéros suivent le [versionnage sémantique](https://semver.org/lang/fr/). Le PC et la Switch doivent toujours avoir la même version.
 
+## [En cours] - version 0.6.0
+
+### Fonctionnalités
+- Écran d'accueil au lancement, sur le PC et sur la Switch : choix entre **Google Drive** et **Réseau local**. Le curseur part de la dernière case choisie.
+- Google Drive : page « Bientôt disponible » en attendant la synchronisation par le Drive.
+- Entrée **Accueil** dans la liste de gauche pour changer de mode. Sur la Switch, **B** depuis la liste y revient aussi, et la connexion au PC est fermée. Une copie en cours demande confirmation, comme pour Quitter.
+- La Switch ne se connecte au PC qu'en mode Réseau local. Sur le PC, le serveur pour la Switch reste actif même pendant l'accueil : une demande d'association ouvre le mode local.
+- Copies de sécurité réglables **par jeu** (page du jeu, « Copies de sécurité à garder ») : aucune, 1, 3, 5, 10, 20 ou 50, ou « Par défaut » (le réglage général). Le nombre vaut sur le PC et sur la Switch. Quand il est atteint, la plus ancienne copie est remplacée.
+
 ## [0.5.0] - 2026-12-07
 
 Première version publiée.

@@ -68,6 +68,7 @@ target_include_directories(imgui PUBLIC ${IMGUI_DIR})
 target_compile_definitions(imgui PUBLIC IMGUI_DISABLE_OBSOLETE_FUNCTIONS)
 
 add_library(sb_ui STATIC
+    ui/home.cpp
     ui/png_write.cpp
     ui/screens.cpp
     ui/soft_render.cpp

@@ -64,6 +64,8 @@ SwitchApp::SwitchApp(SwitchHost& host, const SwitchAppOptions& options)
     : host_(host), options_(options), model_(host.backend()) {
     screens_ = std::make_unique<ui::Screens>(model_, host_);
     screens_->setVersion(options_.version);
+    home_ = std::make_unique<ui::Home>(host_);
+    home_->setVersion(options_.version);
     model_.onLog = [this](const std::string& text) { log(text); };
     hooks_.log = [this](const std::string& text) { log(text); };
     hooks_.progress = [this](const std::string& label) { return progressFor(label); };
@@ -73,6 +75,7 @@ SwitchApp::~SwitchApp() {
     inTransfer_ = false;
     if (worker_.valid()) worker_.get();  // tentative en cours : on attend sa fin (quelques secondes au plus)
     disconnect();
+    home_.reset();
     screens_.reset();
     for (auto& pc : pcs_) crypto::wipe(pc.key.data(), pc.key.size());
 }
@@ -98,19 +101,52 @@ bool SwitchApp::start() {
         langPending_ = true;  // envoyée au PC dès qu'il est connecté (tout de suite s'il l'est)
         saveSwitchSettings();
     });
+    screens_->setHomeHandler([this] { goHome(); });
     if (me_.id.empty()) {
         connectError_ = tr("System random generator unavailable: unable to secure the connection.");
         return false;
     }
-    if (options_.autoConnect) {
-        if (!pcs_.empty()) {
-            autoRetry_ = true;  // PC associé : on s'y connecte tout seul
-            nextRetry_ = Clock::now();
-        } else {
-            askIpPending_ = true;  // première fois : adresse du PC, puis code affiché sur le PC
-        }
-    }
+    // Toujours l'accueil au lancement, curseur sur la dernière case choisie.
+    home_->focus(ui::modeFromKey(homeMode_));
+    if (options_.home) view_ = View::Home;
+    else enterLocal();
     return true;
+}
+
+void SwitchApp::chooseMode(ui::AppMode mode) {
+    const std::string key = ui::modeKey(mode);
+    if (key != homeMode_) {
+        homeMode_ = key;
+        saveSwitchSettings();  // carte SD écrite seulement si le choix change
+    }
+    if (mode == ui::AppMode::Local) enterLocal();
+    else view_ = View::Cloud;
+}
+
+// Mode local : connexion au PC associé (ou adresse du PC demandée la première fois).
+void SwitchApp::enterLocal() {
+    view_ = View::Local;
+    frames_ = 0;  // le clavier attend que l'écran du mode soit dessiné derrière
+    if (!options_.autoConnect) return;
+    if (!pcs_.empty()) {
+        autoRetry_ = true;  // PC associé : on s'y connecte tout seul
+        failures_ = 0;
+        nextRetry_ = Clock::now();
+    } else {
+        askIpPending_ = true;  // première fois : adresse du PC, puis code affiché sur le PC
+    }
+}
+
+void SwitchApp::goHome() {
+    if (view_ != View::Local || inTransfer_) return;
+    if (connected() && model_.status().busy) {
+        // Comme pour Quitter : une copie en cours est annulée, sans abîmer la save.
+        screens_->confirm(tr("Go back to the home screen?"),
+                          tr("A copy is in progress. If you go back to the home screen, it is cancelled and the save data is not damaged."),
+                          tr("Back to home"), [this] { homeRequested_ = true; }, true);
+        return;
+    }
+    homeRequested_ = true;  // fait par update(), hors de l'image en cours
 }
 
 void SwitchApp::log(const std::string& text) {
@@ -482,9 +518,21 @@ Progress SwitchApp::progressFor(const std::string& label) {
 // ================================================================= Boucle
 
 void SwitchApp::update() {
+    if (homeRequested_) {
+        homeRequested_ = false;
+        if (view_ == View::Local && !inTransfer_) {
+            autoRetry_ = false;
+            askIpPending_ = false;
+            disconnect(tr("Back to the home screen: disconnected from the PC"));
+            view_ = View::Home;
+            home_->focus(ui::AppMode::Local);
+        }
+    }
     if (worker_.valid() && worker_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
         const Plan plan = workerPlan_;
-        handle(worker_.get(), plan);
+        Outcome outcome = worker_.get();
+        // Revenu à l'accueil pendant la tentative : la connexion est refermée sans suite.
+        if (view_ == View::Local) handle(std::move(outcome), plan);
     }
     // Retour de veille : la liaison a pu mourir sans prévenir (Wi-Fi coupé pendant la veille).
     if (checkResume_) {
@@ -507,6 +555,7 @@ void SwitchApp::update() {
         agentMissingSince_ = {};
     }
     syncLanguage();
+    syncGameBackups();
     // Dernier état connu, gardé pour l'affichage hors ligne : écrit au plus toutes les 5 s, et
     // seulement s'il a changé (la carte SD n'est pas réécrite à chaque transfert).
     if (model_.online() && model_.stateVersion() != cacheSeen_ && Clock::now() >= nextCacheCheck_) {
@@ -546,7 +595,17 @@ void SwitchApp::update() {
 void SwitchApp::draw() {
     model_.service();
     ++frames_;
-    screens_->draw();
+    switch (view_) {
+        case View::Home: {
+            ui::AppMode mode = ui::AppMode::Local;
+            if (home_->draw(mode)) chooseMode(mode);
+            break;
+        }
+        case View::Cloud:
+            if (home_->drawCloudSoon()) view_ = View::Home;  // curseur sur la case Drive
+            break;
+        case View::Local: screens_->draw(); break;
+    }
 }
 
 // ================================================================= Pages
@@ -629,6 +688,7 @@ void SwitchApp::loadSwitchSettings() {
         if (key == "backups_keep") switchBackups_ = std::clamp(std::atoi(value.c_str()), 0, 50);
         else if (key == "lang") lang_ = i18n::normalize(value);
         else if (key == "lang_pending") langPending_ = value == "1";
+        else if (key == "mode") homeMode_ = value == "cloud" ? "cloud" : "local";
     }
     host_.setBackupsToKeep(switchBackups_);
     screens_->setLocalBackups(switchBackups_);
@@ -637,7 +697,7 @@ void SwitchApp::loadSwitchSettings() {
 
 void SwitchApp::saveSwitchSettings() {
     const std::string text = "backups_keep=" + std::to_string(switchBackups_) + "\nlang=" + lang_ +
-                             "\nlang_pending=" + (langPending_ ? "1" : "0") + "\n";
+                             "\nlang_pending=" + (langPending_ ? "1" : "0") + "\nmode=" + homeMode_ + "\n";
     if (!host_.saveText(kSettingsFile, text)) log(tr("Setting not saved to the SD card"));
 }
 
@@ -649,6 +709,31 @@ void SwitchApp::setSwitchBackups(int n) {
 }
 
 // Langue commune aux deux apps : celle choisie ici part vers le PC ; sinon on suit celle du PC.
+// Nombre de copies propre à certains jeux (choisi sur le PC ou ici) : la console l'applique
+// à ses propres copies, rangées par emplacement de save. Recalculé quand l'état des jeux change.
+void SwitchApp::syncGameBackups() {
+    if (model_.stateVersion() == gameBackupsSeen_) return;
+    gameBackupsSeen_ = model_.stateVersion();
+    std::map<std::string, int> byLocation;
+    for (const auto& g : model_.games()) {
+        if (g.backupsKeep < 0) continue;
+        agent::Location loc;
+        if (g.official) {
+            if (g.titleId.empty() || g.userId.empty()) continue;
+            loc.kind = agent::Location::Kind::Official;
+            loc.titleId = g.titleId;
+            loc.userId = g.userId;
+        } else {
+            if (g.sdPath.rfind("sdmc:/", 0) != 0) continue;
+            loc.path = g.sdPath;
+        }
+        byLocation[loc.key()] = std::min(g.backupsKeep, 100);
+    }
+    if (byLocation == gameBackups_) return;
+    gameBackups_ = std::move(byLocation);
+    host_.setGameBackups(gameBackups_);
+}
+
 void SwitchApp::syncLanguage() {
     if (!model_.online()) return;
     if (langPending_) {

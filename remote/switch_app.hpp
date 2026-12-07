@@ -15,6 +15,7 @@
 #include <chrono>
 #include <deque>
 #include <future>
+#include <map>
 #include <memory>
 #include <set>
 #include <string>
@@ -22,6 +23,7 @@
 
 #include "agent.hpp"
 #include "net.hpp"
+#include "home.hpp"
 #include "remote_model.hpp"
 #include "screens.hpp"
 #include "secure.hpp"
@@ -51,6 +53,8 @@ public:
     virtual void setKeepAwake(bool on) { (void)on; }
     // Copies de sécurité gardées par jeu sur la Switch (0 : aucune).
     virtual void setBackupsToKeep(int n) { (void)n; }
+    // Jeux qui ont leur propre nombre de copies : emplacement (Location::key()) -> nombre.
+    virtual void setGameBackups(const std::map<std::string, int>& byLocation) { (void)byLocation; }
 };
 
 struct SwitchAppOptions {
@@ -60,6 +64,7 @@ struct SwitchAppOptions {
     int discoveryMs = 2500;
     bool autoConnect = true;  // se connecte tout seul (et demande l'IP la première fois)
     int retryMs = 3000;       // délai entre deux essais de reconnexion
+    bool home = true;         // accueil au lancement (choix du mode) ; false : mode local direct (tests)
 };
 
 // PC associé à cette Switch.
@@ -101,6 +106,11 @@ public:
 
     RemoteModel& model() { return model_; }
     ui::Screens& screens() { return *screens_; }
+    // Écran affiché : l'accueil (choix du mode), ou un mode. On ne se connecte au PC qu'en mode local.
+    bool atHome() const { return view_ == View::Home; }
+    bool localMode() const { return view_ == View::Local; }
+    void chooseMode(ui::AppMode mode);  // comme une case choisie à l'accueil
+    void goHome();                      // comme l'entrée « Accueil » (coupe la connexion au PC)
     const secure::Identity& identity() const { return me_; }
     const std::vector<KnownPc>& knownPcs() const { return pcs_; }
     const std::string& lastError() const { return connectError_; }
@@ -109,6 +119,8 @@ public:
     bool connectNow(const std::string& ip, std::string& err);
 
 private:
+    enum class View { Home, Local, Cloud };
+
     // Une tentative de connexion, préparée sur le thread principal et faite dans un autre.
     struct Plan {
         std::vector<std::string> ips;  // essayées dans l'ordre
@@ -138,12 +150,14 @@ private:
     void enterCode(Outcome& outcome);
     Plan autoPlan() const;
     void askIpAndConnect();
+    void enterLocal();
     std::string ipPrefill();
     void drawConnectPage();
     void drawSwitchSettings();
     void loadSwitchSettings();
     void saveSwitchSettings();
     void setSwitchBackups(int n);
+    void syncGameBackups();
     void syncLanguage();
     void loadCache();
     void saveCache(bool force);
@@ -161,6 +175,10 @@ private:
     SwitchAppOptions options_;
     RemoteModel model_;
     std::unique_ptr<ui::Screens> screens_;
+    std::unique_ptr<ui::Home> home_;
+    View view_ = View::Home;
+    std::string homeMode_ = "local";  // dernière case choisie à l'accueil (le curseur y revient)
+    bool homeRequested_ = false;      // retour à l'accueil demandé pendant l'image (fait par update)
     std::vector<ui::ExtraPage> hostPages_;
     std::unique_ptr<net::TcpStream> agent_;
     std::string pcName_;
@@ -185,10 +203,12 @@ private:
     std::string cacheContent_;   // dernier état écrit sur la carte SD (sans la date)
     std::set<std::string> cachedIds_;  // jeux de ce cache (pour effacer les images des jeux retirés)
     uint64_t cacheSeen_ = 0;
+    uint64_t gameBackupsSeen_ = ~uint64_t{0};   // état des jeux déjà lu pour les copies par jeu
+    std::map<std::string, int> gameBackups_;    // dernier envoi à la console
     std::chrono::steady_clock::time_point nextCacheCheck_{};
     bool checkResume_ = false;   // vérifier la liaison à la prochaine mise à jour
     std::chrono::steady_clock::time_point agentMissingSince_{};  // le PC ne voit plus la liaison de transfert
-    int frames_ = 0;
+    int frames_ = 0;  // images dessinées depuis l'entrée dans le mode local
     std::string connectError_;
     std::string lastLogged_;  // dernière erreur écrite au journal (pas de répétition)
     std::deque<std::string> log_;

@@ -40,15 +40,17 @@ void applyGameKey(GameConfig& g, const std::string& key, const std::string& valu
     else if (key == "last_sync") g.lastSync = value;
     else if (key == "last_from") g.lastFrom = value;
     else if (key == "icon_source") g.iconSource = value;
+    else if (key == "backups_keep") g.backupsKeep = std::clamp(std::atoi(value.c_str()), -1, kMaxBackups);
 }
 
 void applyAppKey(AppSettings& a, const std::string& key, const std::string& value) {
     if (key == "pc_name") a.pcName = value;
-    else if (key == "backups_keep") a.backupsToKeep = std::clamp(std::atoi(value.c_str()), 0, 100);
+    else if (key == "backups_keep") a.backupsToKeep = std::clamp(std::atoi(value.c_str()), 0, kMaxBackups);
     else if (key == "confirm_overwrite") a.confirmOverwrite = value != "0";
     else if (key == "auto_check") a.autoCheck = value != "0";
     else if (key == "text_scale") a.textScale = std::clamp(static_cast<float>(std::atof(value.c_str())), 0.8f, 1.6f);
     else if (key == "language") a.language = i18n::normalize(value);
+    else if (key == "home_mode") a.homeMode = value == "cloud" ? "cloud" : "local";
 }
 
 }  // namespace
@@ -111,6 +113,7 @@ bool Config::save(const fs::path& file, std::string& err) const {
     out << "auto_check=" << (app.autoCheck ? 1 : 0) << "\n";
     out << "text_scale=" << app.textScale << "\n";
     out << "language=" << app.language << "\n";
+    out << "home_mode=" << app.homeMode << "\n";
     for (const auto& g : games) {
         out << "\n[game]\n";
         out << "id=" << g.id << "\n";
@@ -126,6 +129,7 @@ bool Config::save(const fs::path& file, std::string& err) const {
         out << "last_sync=" << oneLine(g.lastSync) << "\n";
         out << "last_from=" << oneLine(g.lastFrom) << "\n";
         out << "icon_source=" << oneLine(g.iconSource) << "\n";
+        if (g.backupsKeep >= 0) out << "backups_keep=" << g.backupsKeep << "\n";
     }
 
     std::error_code ec;

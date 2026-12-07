@@ -292,6 +292,11 @@ public:
     }
     void setKeepAwake(bool on) override { appletSetAutoSleepDisabled(on); }
     void setBackupsToKeep(int n) override { nx::setBackupsToKeep(static_cast<size_t>(n)); }
+    void setGameBackups(const std::map<std::string, int>& byLocation) override {
+        std::map<std::string, size_t> counts;
+        for (const auto& [key, n] : byLocation) counts[key] = static_cast<size_t>(std::max(n, 0));
+        nx::setGameBackups(std::move(counts));
+    }
 
     ImTextureID createTexture(int w, int h, const uint8_t* rgba) override {
         return sb::ui::SoftRenderer::createTexture(w, h, rgba);

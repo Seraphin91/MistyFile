@@ -4,9 +4,10 @@
 // et dossiers de la carte SD (jeux homebrew).
 //
 // Règle d'or : avant de remplacer une save, la version actuelle part dans
-// sdmc:/config/MistyFile/backups/<emplacement>/<date>/ (5 copies gardées).
+// sdmc:/config/MistyFile/backups/<emplacement>/<date>/ (nombre réglable, aussi par jeu).
 
 #include <functional>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -21,6 +22,8 @@ extern const std::string kTmpDir;
 // Copies de sécurité gardées par jeu sur la Switch (0 : aucune ; réglage de la Switch).
 void setBackupsToKeep(size_t n);
 size_t backupsToKeep();
+// Jeux qui ont leur propre nombre de copies (choisi dans la page du jeu) : Location::key() -> nombre.
+void setGameBackups(std::map<std::string, size_t> byLocation);
 
 std::string timestamp();
 

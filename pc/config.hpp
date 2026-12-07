@@ -11,6 +11,8 @@
 
 namespace sb::pc {
 
+constexpr int kMaxBackups = 100;  // copies de sécurité gardées par jeu, au plus
+
 struct GameConfig {
     std::string id;          // identifiant interne (8 caractères hexadécimaux)
     std::string name;        // nom affiché
@@ -22,6 +24,7 @@ struct GameConfig {
     std::string lastSync;    // date de la dernière synchro, lisible
     std::string lastFrom;    // d'où venait la save de la dernière synchro : "switch" ou "pc"
     std::string iconSource;  // "", "auto", "auto-none", "title:<id>", "nro:<chemin>", "file", "none"
+    int backupsKeep = -1;    // copies de sécurité propres à ce jeu (-1 : réglage général)
 
     bool switchConfigured() const;
     bool pcConfigured() const { return !pcDir.empty(); }
@@ -34,6 +37,7 @@ struct AppSettings {
     bool autoCheck = true;        // vérifier tous les jeux dès que la Switch se connecte
     float textScale = 1.0f;       // taille du texte
     std::string language = "en";  // langue des deux apps (anglais à la première installation)
+    std::string homeMode = "local";  // dernier mode choisi à l'accueil : "local" ou "cloud"
 };
 
 struct Config {

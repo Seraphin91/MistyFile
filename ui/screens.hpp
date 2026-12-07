@@ -76,6 +76,9 @@ struct ExtraPage {
     bool bottom = true;          // après "Paramètres" (sinon avant "Tous les jeux")
 };
 
+// Logo de l'app (petit et grand) : crée les images qui manquent encore.
+void createLogoTextures(Platform& platform, ImTextureID& small, ImTextureID& large);
+
 // Nombre de copies de sécurité à garder : « Off », « 1 backup », « 5 backups » (traduits).
 std::string backupsLabel(int n);
 std::pair<std::string, std::string> backupsOption(int n);  // [libellé, description] pour chooseOption
@@ -96,6 +99,9 @@ public:
     void setLanguageHandler(std::function<void(const std::string& code)> fn) { languageHandler_ = std::move(fn); }
     // Switch : copies de sécurité gardées sur cette console (-1 : inconnu), pour les messages.
     void setLocalBackups(int n) { localBackups_ = n; }
+    // Retour à l'accueil (choix du mode) : entrée « Accueil » à gauche, et B depuis la liste.
+    // Appelé après l'image en cours, jamais pendant le dessin.
+    void setHomeHandler(std::function<void()> fn) { homeHandler_ = std::move(fn); }
 
     // Dessine tout dans la fenêtre plein écran de l'app.
     void draw();
@@ -197,8 +203,10 @@ private:
     void pageGame(const model::GameInfo& g);
     void pageAdd();
     void pageSettings();
+    void pageHome();
     void changeLanguage(const std::string& code);
-    std::string backupNote(bool onPc) const;  // ce que devient l'ancienne save (confirmations)
+    // Ce que devient l'ancienne save (confirmations) ; g : nombre propre au jeu s'il en a un.
+    std::string backupNote(bool onPc, const model::GameInfo* g = nullptr) const;
     std::string offlineNote() const;          // pas connecté : quoi faire (et date de l'état affiché)
     void pageSdBrowser(Page& p);
     void pageTitlePicker(Page& p);
@@ -266,6 +274,8 @@ private:
     int sidebarAskFrame_ = -100;   // image où l'on a nous-mêmes mis le curseur à gauche (B, gauche)
     std::function<void()> settingsExtra_;
     std::function<void(const std::string&)> languageHandler_;
+    std::function<void()> homeHandler_;
+    bool goHome_ = false;  // retour à l'accueil demandé pendant l'image
     int localBackups_ = -1;
 
     model::NewGame draft_;

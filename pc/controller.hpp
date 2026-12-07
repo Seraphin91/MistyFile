@@ -97,6 +97,9 @@ public:
     bool working() const;  // transfert en cours ou en attente
     std::filesystem::path backupDirFor(const std::string& id) const;
     const std::filesystem::path& dataDir() const { return dataDir_; }
+    // Dernier mode choisi à l'accueil ("local" ou "cloud") : le curseur y revient.
+    const std::string& homeMode() const { return cfg_.app.homeMode; }
+    void setHomeMode(const std::string& mode);
     const std::filesystem::path& backupRoot() const { return backupRoot_; }
     bool localOnly() const { return options_.localOnly; }
     const proto::Ports& ports() const { return options_.ports; }

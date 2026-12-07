@@ -1,5 +1,6 @@
 #include "model.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 
@@ -64,7 +65,8 @@ proto::Row toRow(const GameInfo& g) {
             std::to_string(g.iconVersion),
             g.iconSource,
             g.lastFrom,
-            ""};
+            "",
+            std::to_string(g.backupsKeep)};
 }
 
 bool fromRow(const proto::Row& r, GameInfo& g) {
@@ -100,6 +102,8 @@ bool fromRow(const proto::Row& r, GameInfo& g) {
     g.iconVersion = static_cast<uint32_t>(u64(r[26]));
     g.iconSource = r[27];
     g.lastFrom = r[28];
+    // Absent avant la 0.6 (et dans les états gardés hors ligne) : réglage général.
+    if (r.size() > 30 && !r[30].empty()) g.backupsKeep = std::max(-1, i32(r[30]));
     return true;
 }
 

@@ -31,10 +31,19 @@ bool App::init(HWND hwnd, ID3D11Device* device, const AppOptions& options, std::
     screens_->setVersion(kAppVersion);
     screens_->setExtras({{"log", N_("Log"), ui::Glyph::Log, [this] { drawLogPage(); }, true}});
     screens_->setSettingsExtra([this] { drawSettingsExtra(); });
+    screens_->setHomeHandler([this] { goHome(); });
+
+    home_ = std::make_unique<ui::Home>(*this);
+    home_->setVersion(kAppVersion);
+    home_->focus(ui::modeFromKey(controller_.homeMode()));
     return true;
 }
 
 void App::shutdown() {
+    if (home_) {
+        home_->releaseTextures();
+        home_.reset();
+    }
     if (screens_) {
         screens_->releaseTextures();
         screens_.reset();
@@ -53,7 +62,27 @@ void App::tick() {
 void App::frame() {
     ImGui::GetStyle().FontScaleMain = controller_.settings().textScale;
     watchPairing();
-    screens_->draw();
+    switch (view_) {
+        case View::Home: {
+            ui::AppMode mode = ui::AppMode::Local;
+            if (home_->draw(mode)) openMode(mode);
+            break;
+        }
+        case View::Cloud:
+            if (home_->drawCloudSoon()) goHome();
+            break;
+        case View::Local: screens_->draw(); break;
+    }
+}
+
+void App::openMode(ui::AppMode mode) {
+    controller_.setHomeMode(ui::modeKey(mode));
+    view_ = mode == ui::AppMode::Cloud ? View::Cloud : View::Local;
+}
+
+void App::goHome() {
+    home_->focus(view_ == View::Cloud ? ui::AppMode::Cloud : ui::AppMode::Local);
+    view_ = View::Home;
 }
 
 namespace {
@@ -71,6 +100,7 @@ std::string pairingText(const pc::PairingRequest& r) {
 void App::watchPairing() {
     auto pending = controller_.pendingPairing();
     if (pending && pending != shownPairing_ && !pending->finished) {
+        view_ = View::Local;  // le code s'affiche dans les écrans du mode local
         shownPairing_ = pending;
         shownTries_ = pending->triesLeft.load();
         ui::DialogSpec d;
@@ -105,6 +135,7 @@ void App::watchPairing() {
 
 bool App::requestClose() {
     if (!controller_.working()) return true;
+    view_ = View::Local;  // transfert demandé par la Switch pendant l'accueil : la question s'affiche là
     if (!screens_->dialogOpen()) {
         screens_->confirm(tr("Quit MistyFile?"),
                           tr("A transfer is in progress. If you quit now, it is cancelled and the destination save data is left untouched."),

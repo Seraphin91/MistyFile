@@ -425,12 +425,9 @@ void Screens::gameIcon(const GameInfo& g, const ImVec2& pos, float size) {
 
 void Screens::draw() {
     beginFrame();
-    if (logoSmall_ == ImTextureID_Invalid) {
-        // Logo de l'app (en-tête, image par défaut des jeux), créé une fois le rendu prêt.
-        logoSmall_ = platform_.createTexture(kLogoSmallSize, kLogoSmallSize, kLogoSmall);
-        logoLarge_ = platform_.createTexture(kLogoLargeSize, kLogoLargeSize, kLogoLarge);
-        setAppLogoTextures(logoSmall_, logoLarge_);
-    }
+    // Logo de l'app (en-tête, image par défaut des jeux), créé une fois le rendu prêt.
+    createLogoTextures(platform_, logoSmall_, logoLarge_);
+    setAppLogoTextures(logoSmall_, logoLarge_);
 
     // Images des jeux retirés.
     {
@@ -473,7 +470,8 @@ void Screens::draw() {
 
     // Retour (B / Échap, ou gauche au bord de la page) : ferme la sous-page, sinon revient à la
     // liste de gauche. Fenêtre ouverte : c'est elle qui le reçoit (B = Annuler).
-    bool back = !dialog_ && queued_.empty() && backPressed();
+    const bool bPressed = !dialog_ && queued_.empty() && backPressed();
+    bool back = bPressed;
     if (leftBack_) {
         back = true;
         leftBack_ = false;
@@ -483,6 +481,8 @@ void Screens::draw() {
             pop();
         } else if (lastFocusZone() == kZonePage) {
             focusSidebar_ = true;
+        } else if (sw() && bPressed && homeHandler_) {
+            goHome_ = true;  // Switch : B depuis la liste de gauche revient à l'accueil
         }
     }
 
@@ -509,6 +509,22 @@ void Screens::draw() {
 
     ImGui::End();
     drawDialog();
+
+    if (goHome_) {
+        goHome_ = false;
+        // Au retour dans ce mode : la liste des jeux, curseur dessus.
+        if (selected_ == "home") {
+            selected_ = "all";
+            stack_.clear();
+        }
+        focusSidebar_ = true;
+        if (homeHandler_) homeHandler_();
+    }
+}
+
+void createLogoTextures(Platform& platform, ImTextureID& small, ImTextureID& large) {
+    if (small == ImTextureID_Invalid) small = platform.createTexture(kLogoSmallSize, kLogoSmallSize, kLogoSmall);
+    if (large == ImTextureID_Invalid) large = platform.createTexture(kLogoLargeSize, kLogoLargeSize, kLogoLarge);
 }
 
 namespace {
@@ -684,6 +700,10 @@ void Screens::followCursor(const std::string& key) {
 }
 
 void Screens::sidebarFocus(const std::string& key, const ItemResult& r) {
+    if (r.pressed && key == "home" && homeHandler_) {
+        goHome_ = true;  // après l'image : l'app change d'écran
+        return;
+    }
     if (r.pressed) {
         select(key, true);
         focusPageAny_ = true;
@@ -824,10 +844,11 @@ void Screens::drawSidebar(const ImVec2& min, const ImVec2& max) {
         special("add", "##add", tr("Add a game"), Glyph::Add);
         for (const auto& x : extras_) extra(x);
         special("settings", "##settings", tr("Settings"), Glyph::Settings);
+        if (homeHandler_) special("home", "##home", tr("Home"), Glyph::Home);
     } else {
         // PC : « Ajouter un jeu », la liste des jeux (qui défile), puis en bas, toujours
         // visibles, les paramètres et le journal.
-        int bottomCount = 1;
+        int bottomCount = homeHandler_ ? 2 : 1;
         for (const auto& x : extras_) bottomCount += x.bottom ? 1 : 0;
         const float rowH = em(2.4f) + em(0.2f);
         const float bottomH = static_cast<float>(bottomCount) * rowH + em(0.7f);
@@ -860,6 +881,7 @@ void Screens::drawSidebar(const ImVec2& min, const ImVec2& max) {
         for (const auto& x : extras_) {
             if (x.bottom) extra(x);
         }
+        if (homeHandler_) special("home", "##home", tr("Home"), Glyph::Home);
     }
     focusSidebar_ = false;
     cancelFocusNext();
@@ -933,6 +955,8 @@ void Screens::drawPage(const ImVec2& min, const ImVec2& max) {
         for (const auto& x : extras_) {
             if ("x:" + x.key == selected_ && x.draw) x.draw();
         }
+    } else if (selected_ == "home") {
+        pageHome();
     }
     spacing(1.0f);
     endFocusNext();  // page ouverte par l'utilisateur où tout est grisé : sur le premier élément grisé
@@ -1126,6 +1150,23 @@ void Screens::pageGame(const GameInfo& g) {
     if (listRow("##icon", tr("Icon"), iconSourceText(g.iconSource), col::kValue, editable)) {
         push(PageKind::IconChoice, Purpose::Value, tr("Game icon"), id);
     }
+    // Copies de sécurité de ce jeu (PC et Switch) : la plus ancienne part quand le nombre est atteint.
+    if (listRow("##keep", tr("Backups to keep"), g.backupsKeep < 0 ? std::string(tr("Default")) : backupsLabel(g.backupsKeep),
+                col::kValue, editable)) {
+        static const int kValues[] = {-1, 0, 1, 3, 5, 10, 20, 50};
+        std::vector<std::pair<std::string, std::string>> options;
+        int current = -1;
+        for (int v : kValues) {
+            options.push_back(v < 0 ? std::make_pair(std::string(tr("Default")),
+                                                     std::string(tr("The number chosen in Settings, on the PC and on the Switch")))
+                                    : backupsOption(v));
+            if (v == std::max(-1, g.backupsKeep)) current = static_cast<int>(options.size()) - 1;
+        }
+        chooseOption(trf("Backups to keep: {0}", g.name), std::move(options), current, [this, id](int i) {
+            std::string err;
+            if (!model_.updateGame(id, "backups", {std::to_string(kValues[i])}, err)) showError(err);
+        });
+    }
     if (platform_.hasFileDialogs() && !g.pcDir.empty()) {
         if (listRow("##openpc", tr("Open PC folder"), "", col::kValue)) {
             if (!platform_.openFolder(g.pcDir)) showError(tr("This folder doesn't exist yet."));
@@ -1215,6 +1256,16 @@ void Screens::pageAdd() {
         textDim(sw() ? tr("Connect to the PC to add a game.")
                      : tr("The Switch must be connected to browse its SD card and games."));
     }
+}
+
+// ---------------------------------------------------------------- Accueil
+
+void Screens::pageHome() {
+    pageTitle(tr("Home"), tr("Choose how to sync: Google Drive or the local network."));
+    if (sw()) textDim(tr("Going back to the home screen closes the connection to the PC. Your games and settings stay as they are."));
+    else textDim(tr("While the home screen is shown, the Switch can still connect to this PC. Your games and settings stay as they are."));
+    spacing(1.0f);
+    if (button(tr("Back to home"), ButtonStyle::Primary)) goHome_ = true;
 }
 
 // ---------------------------------------------------------------- Paramètres
@@ -1864,9 +1915,12 @@ void Screens::pageIconChoice(Page& p) {
 
 // ================================================================= Actions
 
-std::string Screens::backupNote(bool onPc) const {
-    // Copies gardées là où la save est remplacée ; celles de la Switch ne sont connues que sur elle.
-    const int keep = onPc ? model_.settings().backupsToKeep : (sw() ? localBackups_ : -1);
+std::string Screens::backupNote(bool onPc, const GameInfo* g) const {
+    // Copies gardées là où la save est remplacée : nombre propre au jeu, sinon réglage général
+    // (celui de la Switch n'est connu que sur elle).
+    const int keep = g && g->backupsKeep >= 0 ? g->backupsKeep
+                     : onPc                   ? model_.settings().backupsToKeep
+                                              : (sw() ? localBackups_ : -1);
     if (keep < 0) return tr("The old save data is kept as a backup on the Switch, unless backups are turned off there.");
     if (keep == 0) {
         return onPc ? tr("Backups are turned off on the PC: the old save data will not be kept.")
@@ -1892,7 +1946,7 @@ void Screens::askSync(const std::string& id, SyncMode mode) {
     } else {
         text = tr("The PC's save data will be replaced by the Switch's.");
     }
-    text += "\n" + backupNote(!push);
+    text += "\n" + backupNote(!push, g);
     confirm(trf("{0}?", modeLabel(mode)), trf("\"{0}\": {1}", g->name, text), modeLabel(mode),
             [this, id, mode] { model_.sync(id, mode); });
 }

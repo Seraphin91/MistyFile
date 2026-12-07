@@ -62,6 +62,8 @@ struct GameInfo {
 
     uint32_t iconVersion = 0;  // 0 = pas d'image (image par défaut)
     std::string iconSource;    // "", "auto", "title:<id>", "nro:<chemin>", "file", "none"
+    // Copies de sécurité propres à ce jeu, sur le PC comme sur la Switch (-1 : réglage général).
+    int backupsKeep = -1;
 };
 
 struct Status {
