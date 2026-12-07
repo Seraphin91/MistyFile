@@ -182,6 +182,11 @@ Le **Journal** (PC et Switch) détaille chaque opération.
 
 ## Compiler le projet
 
+Récupérez le code avec Git :
+```bash
+git clone https://github.com/Seraphin91/MistyFile.git
+```
+
 ### Organisation du code
 
 | Dossier | Contenu |
@@ -250,8 +255,15 @@ Remplacez `tools/logo.png`, lancez `tools/make_icons.ps1` (il refait `switch/ico
 
 1. Mettez le même numéro de version dans `pc/gui/app.hpp` (`kAppVersion`), `pc/gui/mistyfile.rc` (4 endroits), `switch/Makefile` (`APP_VERSION`) et `switch/source/main.cpp` (`kVersion`), et complétez [CHANGELOG.md](CHANGELOG.md). Le script vérifie que tout concorde.
 2. Lancez `powershell -ExecutionPolicy Bypass -File tools\package_release.ps1`. Le script compile les deux apps à neuf, lance les tests et prépare dans `dist/` le zip Windows, le `.nro` et le fichier `SHA256SUMS.txt`.
-3. Envoyez le code à jour sur GitHub : `powershell -ExecutionPolicy Bypass -File tools\prepare_upload.ps1` copie dans `dist/upload/` les fichiers du projet sans les dossiers de compilation, en lots de 100 fichiers au plus (`envoi-1`, `envoi-2`…). Sur GitHub, **Add file > Upload files**, glissez le contenu de chaque lot, puis **Commit changes**. Un fichier supprimé du projet doit aussi être supprimé sur GitHub à la main.
-4. Créez la release sur GitHub avec les fichiers de `dist/<version>/`.
+3. Envoyez le code sur GitHub et marquez la version (ici 0.6.0) :
+   ```bash
+   git add .
+   git commit -m "Version 0.6.0"
+   git push
+   git tag v0.6.0
+   git push origin v0.6.0
+   ```
+4. Sur GitHub, **Releases > Draft a new release** : choisissez le tag, collez le texte de `dist/<version>/notes.md`, et joignez le zip, le `.nro` et `SHA256SUMS.txt`.
 
 ## Licence
 
