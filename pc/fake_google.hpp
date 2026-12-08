@@ -198,6 +198,7 @@ public:
             return true;
         }
         if (path == "/upload/drive/v3/files") return uploadRoute(req, params, body, resp, err);
+        if (path.rfind("/upload/drive/v3/files/", 0) == 0) return replaceContent(req, path.substr(23), params, body, resp);
         if (path == "/drive/v3/about") {
             reply(resp, 200, "{\"user\":{\"emailAddress\":" + json::quote(email) + "}}");
             return true;
@@ -236,6 +237,9 @@ public:
                     else f.props[k] = val.str();
                 }
                 if (v.has("trashed")) setTrashed(f.id, v["trashed"].boolean());
+                if (params.count("addParents") && params.count("removeParents") && f.parent == params.at("removeParents")) {
+                    f.parent = params.at("addParents");
+                }
                 reply(resp, 200, fileJson(files[id]).dump());
                 return true;
             }
@@ -455,6 +459,39 @@ private:
         v.set("files", std::move(list));
         if (end < match.size()) v.set("nextPageToken", std::to_string(end));
         reply(resp, 200, v.dump());
+        return true;
+    }
+
+    // Nouveau contenu d'un fichier existant (PATCH multipart) : même identifiant, même dossier.
+    bool replaceContent(const http::Request& req, const std::string& id, const std::map<std::string, std::string>& params,
+                        const std::string& body, http::Response& resp) {
+        auto type = params.find("uploadType");
+        auto it = files.find(id);
+        if (req.method != "PATCH" || type == params.end() || type->second != "multipart") {
+            driveError(resp, 400, "badRequest", "Unknown upload");
+            return true;
+        }
+        if (it == files.end() || it->second.trashed) {
+            driveError(resp, 404, "notFound", "File not found: " + id);
+            return true;
+        }
+        std::string meta, content;
+        json::Value v;
+        std::string perr;
+        if (!parseMultipart(detail::headerOf(req, "Content-Type"), body, meta, content) || !json::parse(meta, v, perr) ||
+            !v.isObject()) {
+            driveError(resp, 400, "badContent", "Malformed multipart body");
+            return true;
+        }
+        FakeFile& f = it->second;
+        if (v.has("name")) f.name = v["name"].str();
+        for (const auto& [k, val] : v["appProperties"].members()) {
+            if (val.isNull()) f.props.erase(k);
+            else f.props[k] = val.str();
+        }
+        f.content = std::move(content);
+        uploads++;
+        reply(resp, 200, fileJson(f).dump());
         return true;
     }
 

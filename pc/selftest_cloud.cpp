@@ -25,9 +25,11 @@
 #include "google.hpp"
 #include "http.hpp"
 #include "http1.hpp"
+#include "i18n.hpp"
 #include "json.hpp"
 #include "miniz.h"
 #include "pc_util.hpp"
+#include "png.hpp"
 #include "protocol.hpp"
 #include "zip.hpp"
 
@@ -627,6 +629,18 @@ void testStore(const Check& check, bool wire) {
     const std::string c1 = "contenu 1";
     CHECK(put(c1, "a", 2) && g.count("root") == 1 && g.count("game") == 1 && g.count("save") == 1,
           "premier envoi : dossier MistyFile, dossier du jeu, save", err);
+    CHECK(g.count("platform") == 1 && g.find("platform")[0].name == "switch" &&
+              g.find("platform")[0].parent == g.find("root")[0].id && g.find("game")[0].parent == g.find("platform")[0].id,
+          "rangement MistyFile/switch/<jeu>");
+    {
+        const std::string oldKey = cloud::gameKey(sdLoc("sdmc:/switch/ancien/saves"));
+        const std::string old = g.add({"", "Ancien", g.find("root")[0].id, kFolderMime, "", "", {{"mf", "game"}, {"key", oldKey}}, ""});
+        cloud::Snapshot tidySnap;
+        CHECK(store.scan(tidySnap, err) && (store.tidy(tidySnap), true) && g.files[old].parent == g.find("platform")[0].id &&
+                  g.count("platform") == 1,
+              "dossier de jeu d'avant la 0.7 range dans MistyFile/switch");
+        g.files[old].trashed = true;
+    }
     const auto folders = g.find("game");
     CHECK(!folders.empty() && folders[0].name == cloud::fileName(meta.name) &&
               cloud::metaFromJson(folders[0].description, back) && back.name == meta.name,
@@ -679,6 +693,41 @@ void testStore(const Check& check, bool wire) {
     CHECK(store.scan(fresh, err) && fresh.find(key2) && !fresh.find(key2)->hasMeta && fresh.find(key2)->hasSave &&
               fresh.games.size() == 2,
           "fiche abimee : signalee ; fichier a la cle douteuse ignore");
+
+    // Image du jeu : une seule par jeu, remplacée sur place quand elle change.
+    {
+        const uint8_t red[4 * 4] = {255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255};
+        const uint8_t blue[4 * 4] = {0, 0, 255, 255, 0, 0, 255, 128, 0, 0, 255, 255, 0, 0, 255, 0};
+        std::string png1, png2, got;
+        CHECK(png::encode(2, 2, red, png1) && png::encode(2, 2, blue, png2) && png1 != png2, "images de test en PNG");
+        CHECK(store.scan(snap, err) && store.putIcon(snap, key, meta, png1, err) && g.count("icon") == 1 &&
+                  g.find("icon")[0].parent == folderId && g.find("icon")[0].mime == "image/png",
+              "image envoyee dans le dossier du jeu", err);
+        CHECK(store.scan(fresh, err) && fresh.find(key)->hasIcon && fresh.find(key)->icon.hash == cloud::iconHash(png1) &&
+                  cloud::iconVersion(fresh.find(key)->icon.hash) != 0 && store.getIcon(fresh.find(key)->icon, got, err) &&
+                  got == png1,
+              "image relue : meme contenu, version non nulle", err);
+        const int before = g.uploads;
+        CHECK(store.putIcon(snap, key, meta, png1, err) && g.uploads == before, "meme image : rien n'est renvoye");
+        const std::string iconId = g.find("icon")[0].id;
+        CHECK(store.putIcon(snap, key, meta, png2, err) && g.count("icon") == 1 && g.find("icon")[0].id == iconId &&
+                  store.scan(fresh, err) && fresh.find(key)->icon.hash == cloud::iconHash(png2) &&
+                  cloud::iconVersion(cloud::iconHash(png2)) != cloud::iconVersion(cloud::iconHash(png1)) &&
+                  store.getIcon(fresh.find(key)->icon, got, err) && got == png2,
+              "image changee : remplacee sur place, nouvelle version", err);
+        {
+            std::lock_guard<std::mutex> lock(g.m);
+            g.files[iconId].content[10] ^= 1;
+        }
+        CHECK(!store.getIcon(fresh.find(key)->icon, got, err) && err == tr("Damaged image on Google Drive"),
+              "image modifiee sur le Drive : refusee (" + err + ")");
+        CHECK(!store.putIcon(snap, key, meta, std::string(cloud::kMaxIconFile + 1, 'x'), err) &&
+                  err == tr("Image too large"),
+              "image trop grosse : pas envoyee");
+        // Deux images (envoyées en même temps) : la plus récente compte.
+        g.add({"", "icon.png", folderId, "image/png", "", "", {{"mf", "icon"}, {"key", key}, {"hash", cloud::iconHash(png1)}}, png1});
+        CHECK(store.scan(fresh, err) && fresh.find(key)->icon.hash == cloud::iconHash(png1), "image en double : la plus recente compte");
+    }
 
     // Corbeille : dossier et saves, même rangées ailleurs.
     g.add({"", "egare.zip", "", "application/zip", "", "", {{"mf", "old"}, {"key", key}, {"hash", std::string(64, '2')}, {"files", "1"}, {"bytes", "1"}}, "z"});

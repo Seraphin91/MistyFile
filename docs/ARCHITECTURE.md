@@ -1,6 +1,6 @@
 # Architecture de MistyFile 0.6 : deux modes, local et Google Drive
 
-Décisions prises le 8 décembre 2026, avant la refonte (branche `refonte`), puis mises à jour avec ce qui est construit en 0.6.0 et 0.6.1.
+Décisions prises le 8 décembre 2026, avant la refonte (branche `refonte`), puis mises à jour avec ce qui est construit en 0.6.0, 0.6.1 et 0.7.0.
 
 ## Les deux modes
 
@@ -43,9 +43,11 @@ Les deux modes ne partagent **aucune donnée de jeu** : chacun a sa liste, ses i
 ### Organisation sur le Drive
 ```
 MistyFile/                                   étiquette mf=root
+  switch/                                    mf=platform, platform=switch (0.7.0 ; 3DS plus tard à côté)
   <nom du jeu>/                              mf=game, key ; description = fiche du jeu (JSON)
     <nom du jeu>.zip                         mf=save : save actuelle
     <nom du jeu> (<aaaa-mm-jj hh.mm>).zip    mf=old : versions précédentes
+    icon.png                                 mf=icon, key, hash : image du jeu (0.7.0)
 ```
 - **Un zip par save** : un seul fichier par transfert, remplacement d'un coup, compression. Il s'ouvre aussi à la main en cas de besoin.
 - **Tout se repère par les propriétés cachées** (`appProperties`), jamais par le nom ou la place : renommer ou déplacer un dossier dans le Drive ne casse rien. Au prochain envoi, le dossier reprend le nom du jeu.
@@ -53,6 +55,13 @@ MistyFile/                                   étiquette mf=root
 - **Fiche du jeu** (description du dossier, 8 Ko au plus) : nom, emplacement sur la Switch (title ID et utilisateur, ou dossier de la carte SD), noms du jeu et de l'utilisateur. Elle est vérifiée comme une demande venue du réseau. Le dossier du PC n'y est pas : il est propre à chaque PC.
 - **Propriétés d'une save** : empreinte SHA-256 de son contenu (le même calcul que `hashDir`, sur les fichiers décompressés), nombre de fichiers, taille, date, origine et nom de l'appareil. **Une seule requête de liste** donne l'état de tous les jeux.
 - Deux dossiers pour le même jeu (créés en même temps par deux appareils) : le plus ancien compte. Deux saves actuelles : la plus récente compte, l'autre devient une ancienne version.
+
+### Images des jeux (0.7.0)
+- **Une image par jeu** : `icon.png` dans le dossier du jeu, propriété `hash` = SHA-256 du fichier. La version affichée est faite des 8 premiers chiffres de l'empreinte (jamais 0). Une image changée remplace le contenu du même fichier (même identifiant) : jamais deux images, et si deux appareils en créent en même temps, la plus récente compte.
+- **Elles viennent du PC** : l'image d'un jeu du mode local au même emplacement (même clé). Après une vérification ou une synchro, le PC l'envoie si le jeu a une save sur le Drive et si elle a changé depuis son dernier envoi (version notée dans `drive_games.json`, champ `icon`), ou si le Drive n'en a pas. Le PC affiche d'abord son image locale, sinon celle reçue du Drive (`%APPDATA%\MistyFile\drive_icons\<clé>-<version>.png`).
+- **La Switch les reçoit** : après une vérification ou une synchro, chaque image nouvelle ou changée est téléchargée, décodée, réduite à 128 x 128 et gardée sur la carte SD (`dicon_<clé>.rgba`, liste dans `drive_icons.txt`), lue au premier affichage seulement. Elle n'envoie pas d'image elle-même (il faudrait décoder le JPEG des jeux sur la console).
+- **PNG fait maison** (`core/png`, compression miniz) : le décodeur ne lit que ce que MistyFile écrit (RGB ou RGBA 8 bits, sans entrelacement), vérifie chaque taille et chaque filtre, refuse plus de 1024 x 1024. Le fichier est limité à 1 Mo et son empreinte vérifiée avant le décodage.
+- Les images passent après les statuts (qui s'affichent sans les attendre). Un échec est sans gravité : l'image est redemandée à la vérification suivante. Les images d'un jeu qui n'est plus nulle part sont effacées après une vérification, toutes celles du compte à la déconnexion.
 
 ### Qui est le plus récent
 Comme en mode local, sans comparer de dates (les horloges ne sont pas fiables). Chaque appareil compare trois empreintes :
@@ -105,7 +114,8 @@ Résultat : à jour, plus récente ici (à envoyer), plus récente sur le Drive 
 - `core/zip`, `core/json`, `core/http`, `core/http1` : zip en flux, lecteur JSON, interface HTTP commune, client HTTP/1.1 (Switch).
 - `pc/http_win` : HTTPS par WinHTTP. `pc/cloud_model` : le « modèle Drive » du PC, qui branche le mode Drive sur les mêmes écrans que le mode local.
 - `remote/drive_model` : le « modèle Drive » de la Switch (compilé aussi sur PC pour les tests). `switch/source/https_nx` : TLS par le service SSL de la console.
-- `ui/` : les écrans communs, avec leurs textes propres au mode Drive (PC et Switch). `ui/google_page` : la page « Compte Google ».
+- `ui/` : les écrans communs, avec leurs textes propres au mode Drive (PC et Switch). `ui/google_page` : la page « Compte Google », avec le QR code de l'adresse de Google.
+- `core/qr` : QR code (mode octets, correction M, versions 1 à 10), vérifié par un lecteur indépendant dans les tests. `core/png` : images PNG des jeux échangées par le Drive.
 - `pc/gui/firewall_win` : pare-feu Windows (détection, autorisation).
 - `pc/fake_google.hpp` : faux Google (connexion, Drive v3, pannes programmées) pour les tests, sans Internet. Les tests (`mistyfile-selftest`, `mistyfile-uitest`) font tourner le mode Drive du PC et de la Switch contre ce faux Google, avec des listes séparées.
 
@@ -113,4 +123,5 @@ Résultat : à jour, plus récente ici (à envoyer), plus récente sur le Drive 
 1. Accueil à deux cases ; copies de sécurité réglables par jeu. **Fait (0.5.1).**
 2. Mode Drive sur le PC. **Fait (0.6.0).**
 3. Mode Drive sur la Switch, une liste de jeux par mode, identifiant Google intégré, pare-feu Windows. **Fait (0.6.1).**
-4. Finitions : QR code pour la connexion sur la Switch, messages sans connexion, historique consultable depuis l'app.
+4. QR code sur la page de connexion (PC et Switch), images des jeux partagées par le Drive. **Fait (0.7.0).**
+5. Finitions : images envoyées par la Switch, messages sans connexion, historique consultable depuis l'app.

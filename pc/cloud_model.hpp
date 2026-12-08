@@ -5,6 +5,9 @@
 // Ce mode a sa propre liste de jeux (drive_games.json, core/drive_list), séparée de celle du mode
 // local (config.ini) : ses références, noms et réglages de synchro ne touchent jamais à ceux du
 // mode local. Un jeu du mode local peut seulement y être copié (importable) et lui prêter son image.
+// Images : celle du jeu du mode local au même emplacement est mise sur le Drive (une fois par
+// changement), pour la Switch et les autres PC ; un jeu sans image ici montre celle du Drive
+// (gardée dans drive_icons\<clé>-<version>.png).
 // Une save va sur le Drive en un fichier zip (core/zip), rangé par core/cloud. Le statut d'un
 // jeu suit la même règle qu'en mode local, avec la référence gardée dans cette liste.
 // Tout se passe sur le thread de l'interface, sauf les travaux (vérifier, envoyer, recevoir,
@@ -22,6 +25,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -108,6 +112,9 @@ private:
         int keep = 0;
         std::filesystem::path backupDir;
         cloud::GameMeta meta;
+        std::shared_ptr<const ui::IconImage> icon;  // image de ce PC à mettre sur le Drive (nullptr : aucune)
+        std::string iconVersion;                    // sa version (8 chiffres hexadécimaux)
+        std::string iconRef;                        // version déjà mise sur le Drive (liste)
     };
     struct Job {
         enum class Kind { SignIn, SignOut, Check, Sync, Trash };
@@ -119,6 +126,15 @@ private:
         std::string device;  // nom du PC, écrit avec les saves envoyées
         unsigned gen = 0;    // SignIn : numéro de la tentative
         std::string token;   // SignOut : autorisation précise à annuler ("" : celle du compte)
+        // Check, Sync : jeux qui ont l'image de ce PC (rien à recevoir), images du Drive déjà gardées.
+        std::set<std::string> ownIcons;
+        std::map<std::string, uint32_t> iconHave;  // clé -> version
+    };
+    struct DriveIcon {  // image reçue du Drive (thread de l'interface)
+        uint32_t version = 0;
+        std::filesystem::path file;
+        bool loaded = false;  // image lue (au premier affichage)
+        ui::IconImage image;
     };
     struct GameState {  // par identifiant de jeu
         bool pcKnown = false;
@@ -147,6 +163,11 @@ private:
     void refreshReferences();
     void lostAccount(const std::string& why);
     void rebuild();
+    void prepareIcons(Job& job);
+    void recordIcon(const std::string& id, const std::string& version);
+    void storeDriveIcon(const std::string& key, uint32_t version, const std::filesystem::path& file,
+                        ui::IconImage image);
+    void pruneDriveIcons();
 
     // Thread du Drive
     void run();
@@ -157,6 +178,7 @@ private:
     void syncOne(const GameTask& task, model::SyncMode mode, cloud::Snapshot& snap, Outcome& out);
     bool pushOne(const GameTask& task, cloud::Snapshot& snap, Outcome& out, std::string& err);
     bool pullOne(const GameTask& task, const cloud::SaveFile& save, Outcome& out, std::string& err);
+    bool syncIcons(const Job& job, cloud::Snapshot& snap);
     void progress(const std::string& activity, uint64_t done, uint64_t total);
     std::filesystem::path tempFile(const char* prefix) const;
 
@@ -165,6 +187,7 @@ private:
     std::filesystem::path accountFile_;
     std::filesystem::path listFile_;
     std::filesystem::path tempDir_;
+    std::filesystem::path iconDir_;  // images reçues du Drive
     google::ClientId client_;
     std::function<void()> wake_;
     std::shared_ptr<http::Client> http_;
@@ -183,6 +206,9 @@ private:
     std::string scanError_;
     std::map<std::string, std::string> driveIds_;  // clé -> identifiant des jeux seulement sur le Drive
     std::map<std::string, std::string> iconIds_;   // identifiant ici -> jeu du mode local au même emplacement
+    std::map<std::string, DriveIcon> driveIcons_;  // clé -> image reçue du Drive
+    std::map<std::string, std::string> driveIconIds_;  // identifiant ici -> clé (image du Drive montrée)
+    std::map<std::string, uint32_t> iconsFetched_;     // thread du Drive : images déjà reçues (clé -> version)
     uint64_t seenRevision_ = 0;
     bool dirty_ = true;
     int transfers_ = 0;

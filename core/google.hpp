@@ -128,7 +128,8 @@ public:
                   std::string& err);
     // Nom, description et appProperties (seules les clés données changent) ; vide : inchangé.
     bool update(const std::string& id, const std::string& name, const std::string* description,
-                const std::map<std::string, std::string>& props, File& out, std::string& err);
+                const std::map<std::string, std::string>& props, File& out, std::string& err,
+                const std::string& moveTo = "", const std::string& moveFrom = "");  // déplacement de dossier
     // Corbeille du Drive (récupérable 30 jours) ; remove : suppression définitive.
     bool trash(const std::string& id, std::string& err);
     bool remove(const std::string& id, std::string& err);

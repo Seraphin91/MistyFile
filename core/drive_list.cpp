@@ -57,6 +57,7 @@ json::Value toJson(const ListGame& g) {
     v.set("sync", g.sync);
     v.set("from", g.from);
     v.set("backups", g.backupsKeep);
+    if (!g.icon.empty()) v.set("icon", g.icon);
     return v;
 }
 
@@ -90,6 +91,8 @@ bool fromJson(const json::Value& v, ListGame& g) {
     g.from = v["from"].str();
     if (!validFrom(g.from)) g.from.clear();
     g.backupsKeep = static_cast<int>(std::clamp<long long>(v["backups"].integer(-1), -1, 100));
+    g.icon = v["icon"].str();
+    if (!agent::isHex(g.icon, 8)) g.icon.clear();
     return true;
 }
 
@@ -235,8 +238,9 @@ bool recordCopy(ListGame& g, const std::string& hash, const std::string& from) {
 bool clearReferences(GameList& list) {
     bool changed = false;
     for (auto& g : list.games) {
-        changed = changed || !g.hash.empty();
+        changed = changed || !g.hash.empty() || !g.icon.empty();
         g.hash.clear();
+        g.icon.clear();
     }
     return changed;
 }

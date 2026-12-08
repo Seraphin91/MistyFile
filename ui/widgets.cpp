@@ -424,8 +424,10 @@ float buttonWidth(const char* label) {
     return ImGui::CalcTextSize(label, end).x + em(isSwitch() ? 2.0f : 1.6f);
 }
 
+float buttonHeight() { return em(isSwitch() ? 2.25f : 1.95f); }
+
 bool button(const char* label, ButtonStyle style, float width, bool enabled) {
-    const float h = em(isSwitch() ? 2.25f : 1.95f);
+    const float h = buttonHeight();
     if (width <= 0.0f) width = buttonWidth(label);
     const ItemResult r = item(label, width, h, enabled);
     ImDrawList* dl = ImGui::GetWindowDrawList();

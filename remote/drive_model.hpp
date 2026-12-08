@@ -11,7 +11,10 @@
 //  - tout se passe sur le thread de l'interface, sauf les travaux (vérifier, envoyer, recevoir,
 //    connexion à Google), faits un par un sur un thread à part, avec des copies ;
 //  - les saves sont lues et écrites par le backend de la console, jamais par deux threads à
-//    la fois : les listes demandées par l'interface attendent leur tour sans figer l'écran.
+//    la fois : les listes demandées par l'interface attendent leur tour sans figer l'écran ;
+//  - les images des jeux mises sur le Drive par le PC sont reçues aux vérifications qui en
+//    trouvent une nouvelle, et gardées sur la carte SD (dicon_<clé>.rgba, 128 x 128 au plus,
+//    liste dans drive_icons.txt) : affichées aussi hors ligne.
 // Dans model::GameInfo, « pc » désigne cet appareil (la Switch) et « sw » Google Drive.
 
 #include <atomic>
@@ -97,7 +100,7 @@ public:
     void removeGame(const std::string& id) override;
     bool setSettings(const model::Settings& settings, std::string& err) override;
     void setIcon(const std::string&, const std::string&, const std::string&) override {}
-    const ui::IconImage* icon(const std::string&) override { return nullptr; }
+    const ui::IconImage* icon(const std::string& id) override;
     void listSd(const std::string& path, ui::RowsCallback cb) override;
     void listProfiles(ui::RowsCallback cb) override;
     void listTitles(const std::string& userId, ui::RowsCallback cb) override;
@@ -124,6 +127,7 @@ private:
         std::string device;  // nom de la console, écrit avec les saves envoyées
         unsigned gen = 0;    // SignIn : numéro de la tentative
         std::string token;   // SignOut : autorisation précise à annuler ("" : celle du compte)
+        std::map<std::string, uint32_t> iconHave;  // Check, Sync : clé -> version de l'image gardée ici
     };
     struct GameState {  // par identifiant de jeu
         bool localKnown = false;
@@ -134,6 +138,11 @@ private:
         bool lastOk = true;
     };
     struct Outcome;
+    struct DriveIcon {  // image reçue du Drive, par clé de jeu
+        uint32_t version = 0;
+        bool loaded = false;  // lue sur la carte SD (au premier affichage)
+        ui::IconImage image;
+    };
 
     // Thread de l'interface
     void loadGames();
@@ -153,6 +162,11 @@ private:
     void lostAccount(const std::string& why);
     void addLog(const std::string& text);
     void rebuild();
+    void loadIcons();
+    void saveIcons();
+    void storeIcon(const std::string& key, ui::IconImage image);
+    void pruneIcons();
+    void dropIcons();
 
     // Thread du Drive
     void run();
@@ -160,6 +174,7 @@ private:
     void runCheck(const Job& job);
     void runSync(const Job& job);
     void runTrash(const Job& job);
+    void syncIcons(const Job& job, const cloud::Snapshot& snap);
     bool describe(const agent::Location& loc, agent::SaveInfo& info, std::string& err);
     void syncOne(const GameTask& task, model::SyncMode mode, cloud::Snapshot& snap, Outcome& out);
     bool pushOne(const GameTask& task, cloud::Snapshot& snap, Outcome& out, std::string& err);
@@ -176,6 +191,7 @@ private:
     std::unique_ptr<google::Drive> drive_;  // thread du Drive seulement (sauf cancel())
     std::unique_ptr<cloud::Store> store_;
     std::string device_;  // nom de la console pour le travail en cours (thread du Drive)
+    std::map<std::string, uint32_t> iconsFetched_;  // thread du Drive : images déjà reçues (clé -> version)
     std::function<void(const std::string&)> log_;
 
     // État vu par l'interface
@@ -188,6 +204,8 @@ private:
     std::shared_ptr<const cloud::Snapshot> snap_;
     std::string scanError_;
     std::map<std::string, std::string> driveIds_;  // clé -> identifiant des jeux seulement sur le Drive
+    std::map<std::string, DriveIcon> icons_;      // clé -> image reçue du Drive
+    std::map<std::string, std::string> iconKeys_;  // identifiant affiché -> clé de son image
     bool dirty_ = true;
     int transfers_ = 0;
     std::vector<std::function<void()>> backendCalls_;  // listes demandées, en attente du backend

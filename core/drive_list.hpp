@@ -28,6 +28,7 @@ struct ListGame {
     std::string sync;                 // date de la dernière copie ("jj/mm/aaaa hh:mm")
     std::string from;                 // origine de cette copie : "pc" ou "switch" (cet appareil), "drive", ""
     int backupsKeep = -1;             // copies propres à ce jeu (-1 : réglage général)
+    std::string icon;                 // PC : version (8 chiffres hexadécimaux) de son image déjà mise sur le Drive
 };
 
 struct GameList {
@@ -61,7 +62,7 @@ bool backupsValue(const std::string& text, int& out);
 // Synchro terminée : nouvelle référence, et date et origine si une copie a eu lieu (from non vide).
 // Renvoie true si quelque chose a changé (à enregistrer).
 bool recordCopy(ListGame& g, const std::string& hash, const std::string& from);
-// Déconnexion du compte Google : plus de référence (un autre compte a d'autres saves).
+// Déconnexion du compte Google : plus de référence (un autre compte a d'autres saves et images).
 bool clearReferences(GameList& list);
 
 std::string nowText();  // "06/12/2026 21:14", heure locale

@@ -532,8 +532,9 @@ bool Drive::createFolder(const std::string& name, const std::string& parent, con
 }
 
 bool Drive::update(const std::string& id, const std::string& name, const std::string* description,
-                   const std::map<std::string, std::string>& props, File& out, std::string& err) {
-    if (!validId(id)) {
+                   const std::map<std::string, std::string>& props, File& out, std::string& err,
+                   const std::string& moveTo, const std::string& moveFrom) {
+    if (!validId(id) || (!moveTo.empty() && (!validId(moveTo) || !validId(moveFrom)))) {
         err = tr("File not found on Google Drive (deleted?)");
         return false;
     }
@@ -542,6 +543,7 @@ bool Drive::update(const std::string& id, const std::string& name, const std::st
     http::Request req;
     req.method = "PATCH";
     req.url = std::string(kApi) + "/files/" + id + "?" + fieldsParam();
+    if (!moveTo.empty()) req.url += "&addParents=" + moveTo + "&removeParents=" + moveFrom;
     req.headers = {{"Content-Type", kJsonType}};
     req.body = meta.dump();
     http::Response resp;

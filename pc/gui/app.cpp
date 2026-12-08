@@ -303,7 +303,10 @@ void App::drawFolderRows() {
 
 // ================================================================= Mode Google Drive
 
-void App::drawGooglePage() { ui::drawGooglePage(*cloud_, *cloudScreens_, openWebPage); }
+void App::drawGooglePage() {
+    ui::drawGooglePage(*cloud_, *cloudScreens_, openWebPage,
+                       [this](const std::string& text) { return copyToClipboard(hwnd_, text); });
+}
 
 void App::drawCloudSettingsExtra() {
     ui::drawGoogleSettingsRows(*cloud_, *cloudScreens_);

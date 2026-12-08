@@ -7,10 +7,12 @@
 // Mode Switch : l'app Switch (SwitchApp) se connecte au contrôleur du PC comme la
 // vraie (dernière IP, connexion agent + contrôle) et on la pilote à la "manette".
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <functional>
 #include <iostream>
@@ -35,6 +37,7 @@
 #include "imgui_internal.h"  // curseur de la manette (NavCursorVisible)
 #include "net.hpp"
 #include "pc_util.hpp"
+#include "png.hpp"
 #include "png_write.hpp"
 #include "screens.hpp"
 #include "secure.hpp"
@@ -316,7 +319,7 @@ void runPc(const fs::path& work) {
     {
         // Accueil (choix du mode). Le mode Google Drive du PC : voir runPcDrive.
         ui::Home home(platform);
-        home.setVersion("0.6.1");
+        home.setVersion("0.7.0");
         home.focus(ui::AppMode::Local);
         ui::AppMode chosen = ui::AppMode::Cloud;
         bool picked = false;
@@ -330,7 +333,7 @@ void runPc(const fs::path& work) {
     }
     {
         ui::Screens screens(controller, platform);
-        screens.setVersion("0.6.1");
+        screens.setVersion("0.7.0");
         bool wentHome = false;
         screens.setHomeHandler([&wentHome] { wentHome = true; });
         auto frames = [&](int n) {
@@ -399,7 +402,7 @@ void runPc(const fs::path& work) {
         writeFile(ao.dataDir / "config.ini", "[app]\npc_name=Mon PC\n");
         check(alone.start(ao, err), "PC seul " + err);
         ui::Screens screens(alone, platform);
-        screens.setVersion("0.6.1");
+        screens.setVersion("0.7.0");
         ui::FirewallNotice notice = ui::FirewallNotice::Blocked;
         ui::FirewallAction action = ui::FirewallAction::None;
         screens.setOfflineHelp([&] {
@@ -460,6 +463,53 @@ const model::GameInfo* gameNamed(const ui::Model& m, const std::string& name) {
 model::Verdict verdictOf(const ui::Model& m, const std::string& name) {
     const model::GameInfo* g = gameNamed(m, name);
     return g ? g->verdict : model::Verdict::Error;
+}
+
+// Image affichée pour un jeu (nullptr : aucune).
+const ui::IconImage* iconNamed(ui::Model& m, const std::string& name) {
+    const model::GameInfo* g = gameNamed(m, name);
+    return g && g->iconVersion != 0 ? m.icon(g->id) : nullptr;
+}
+
+// Image de test en PNG : moitié gauche d'une couleur, moitié droite d'une autre.
+void writeTestPng(const fs::path& file, int side, const uint8_t (&left)[4], const uint8_t (&right)[4]) {
+    std::vector<uint8_t> rgba(static_cast<size_t>(side) * side * 4);
+    for (int y = 0; y < side; ++y) {
+        for (int x = 0; x < side; ++x) std::memcpy(&rgba[(static_cast<size_t>(y) * side + x) * 4], x < side / 2 ? left : right, 4);
+    }
+    std::string data;
+    png::encode(side, side, rgba.data(), data);
+    writeFile(file, data);
+}
+
+// Couleur de l'image à mi-hauteur, à la fraction fx de sa largeur (à peu près : mise à l'échelle).
+bool colorAt(const ui::IconImage& image, float fx, const uint8_t (&c)[4]) {
+    if (image.width <= 0 || image.height <= 0) return false;
+    const int x = std::clamp(static_cast<int>(fx * image.width), 0, image.width - 1);
+    const uint8_t* p = &image.rgba[(static_cast<size_t>(image.height / 2) * image.width + x) * 4];
+    for (int i = 0; i < 4; ++i) {
+        if (std::abs(int(p[i]) - int(c[i])) > 12) return false;
+    }
+    return true;
+}
+
+constexpr uint8_t kRed[4] = {230, 40, 40, 255};
+constexpr uint8_t kYellow[4] = {250, 200, 30, 255};
+constexpr uint8_t kGreen[4] = {30, 160, 60, 255};
+constexpr uint8_t kBlue[4] = {40, 90, 220, 255};
+constexpr uint8_t kPurple[4] = {120, 40, 200, 255};
+
+// Jeu du mode réseau local d'un PC, avec une image choisie sur le PC ("" : pas ajouté).
+std::string localGameWithImage(pc::Controller& ctl, const std::string& name, const std::string& sdPath,
+                               const fs::path& dir, const fs::path& png) {
+    model::NewGame g;
+    g.name = name;
+    g.sdPath = sdPath;
+    g.pcDir = pc::pathToUtf8(dir);
+    std::string err;
+    const std::string id = ctl.addGame(g, err);
+    if (!id.empty()) ctl.setIcon(id, "file", pc::pathToUtf8(png));
+    return ctl.icon(id) ? id : std::string();
 }
 
 // Plus rien en cours (vérifié plusieurs fois de suite : les résultats arrivent par messages).
@@ -540,15 +590,22 @@ void runPcDrive(const fs::path& work) {
     pc::CloudModel bare(me.controller);  // jamais démarré : comme une copie sans identifiant Google Cloud
     pc::CloudModel* pageModel = &me.cloud;
     std::vector<std::string> opened;
+    std::vector<std::string> copied;  // presse-papiers simulé (le vrai reste intact)
     ui::Screens screens(me.cloud, platform);
     screens.setCloud(true);
-    screens.setVersion("0.6.1");
+    screens.setVersion("0.7.0");
     screens.setExtras({{"google", N_("Google account"), ui::Glyph::Cloud,
                         [&] {
-                            ui::drawGooglePage(*pageModel, screens, [&opened](const std::string& url) {
-                                opened.push_back(url);
-                                return true;
-                            });
+                            ui::drawGooglePage(
+                                *pageModel, screens,
+                                [&opened](const std::string& url) {
+                                    opened.push_back(url);
+                                    return true;
+                                },
+                                [&copied](const std::string& text) {
+                                    copied.push_back(text);
+                                    return true;
+                                });
                         },
                         false}});
     screens.setSettingsExtra([&] { ui::drawGoogleSettingsRows(me.cloud, screens); });
@@ -588,10 +645,28 @@ void runPcDrive(const fs::path& work) {
     canvas.save("pc_drive_code");
     check(!me.cloud.status().busy && !me.cloud.active(),
           "Drive : attente de l'accord sur la page de Google : ni « transfert en cours », ni dessin continu");
-    canvas.press(ImGuiKey_GamepadFaceDown);  // « Ouvrir la page »
+    canvas.press(ImGuiKey_GamepadFaceDown);  // le lien, premier élément de la page
     frames(3);
     check(opened.size() == 1 && opened[0] == "https://www.google.com/device",
-          "Drive : « Ouvrir la page » ouvre la page de Google (" + (opened.empty() ? std::string() : opened[0]) + ")");
+          "Drive : le lien ouvre la page de Google (" + (opened.empty() ? std::string() : opened[0]) + ")");
+    canvas.press(ImGuiKey_GamepadDpadRight);  // « Copier », à droite du lien
+    frames(2);
+    canvas.press(ImGuiKey_GamepadFaceDown);
+    frames(3);
+    check(copied.size() == 1 && copied[0] == "https://www.google.com/device",
+          "Drive : « Copier » a cote du lien copie l'adresse complete (" + (copied.empty() ? std::string() : copied[0]) + ")");
+    canvas.press(ImGuiKey_GamepadDpadDown);  // « Copier », à droite du code
+    frames(2);
+    canvas.press(ImGuiKey_GamepadFaceDown);
+    frames(3);
+    const std::string userCode = me.cloud.account().userCode;
+    check(copied.size() == 2 && !userCode.empty() && copied[1] == userCode,
+          "Drive : « Copier » a cote du code copie le code (" + (copied.size() < 2 ? std::string() : copied[1]) + ")");
+    canvas.save("pc_drive_code_copie");
+    check(opened.size() == 1 && me.cloud.account().state == pc::GoogleAccount::State::Waiting,
+          "Drive : copier n'ouvre rien et n'annule pas la connexion");
+    frames(130);  // « Copié » s'efface après 2 secondes
+    canvas.save("pc_drive_code_copie_fin");
     check(setLanguage("fr"), "Drive : francais applique");
     frames(3);
     canvas.save("pc_drive_code_fr");
@@ -633,12 +708,19 @@ void runPcDrive(const fs::path& work) {
     const std::string theirDusk = other.add("Dusklight", "sdmc:/switch/Dusklight/saves", theirs / "Dusklight");
     const std::string theirAventure = other.add("Aventure Officielle", "sdmc:/switch/Aventure/save", theirs / "Aventure");
     const std::string theirPixel = other.add("Pixel Quest", "sdmc:/switch/PixelQuest/save", theirs / "PixelQuest");
+    // L'autre PC a une image pour Pixel Quest (jeu de son mode local, même emplacement) : elle
+    // part sur le Drive avec la save.
+    writeTestPng(root / "autre" / "pixel.png", 64, kGreen, kBlue);
+    const bool otherImage = !localGameWithImage(other.controller, "Pixel Quest", "sdmc:/switch/PixelQuest/save",
+                                                theirs / "PixelQuest", root / "autre" / "pixel.png").empty();
     settleCloud(otherPump, other.cloud);
     other.cloud.sync(theirDusk, model::SyncMode::Push);
     other.cloud.sync(theirAventure, model::SyncMode::Push);
     other.cloud.sync(theirPixel, model::SyncMode::Smart);
     check(settleCloud(otherPump, other.cloud) && verdictOf(other.cloud, "Pixel Quest") == model::Verdict::UpToDate,
           "Drive : l'autre PC envoie ses saves");
+    check(otherImage && google->count("icon") == 1 && iconNamed(other.cloud, "Pixel Quest"),
+          "Drive : l'image de l'autre PC part sur le Drive avec la save (" + std::to_string(google->count("icon")) + ")");
     other.stop();
 
     writeFile(mine / "Aventure" / "save.bin", std::string(50000, 'b'));  // modifiée des deux côtés : conflit
@@ -655,6 +737,15 @@ void runPcDrive(const fs::path& work) {
                           (statusesOk ? std::string() : " (" + seen + " )"));
     const model::GameInfo* pixel = gameNamed(me.cloud, "Pixel Quest");
     const std::string pixelKey = pixel ? "game:" + pixel->id : std::string("all");
+    {
+        const ui::IconImage* image = iconNamed(me.cloud, "Pixel Quest");
+        std::error_code ec;
+        size_t kept = 0;
+        for (const auto& e : fs::directory_iterator(root / "pc" / "data" / "drive_icons", ec)) kept += e.is_regular_file() ? 1 : 0;
+        check(image && image->width == pc::kIconSize && colorAt(*image, 0.25f, kGreen) && colorAt(*image, 0.75f, kBlue) &&
+                  kept == 1 && !iconNamed(me.cloud, "Lumen"),
+              "Drive : image de l'autre PC recue, affichee et gardee (drive_icons) ; pas d'image inventee pour les autres");
+    }
 
     // Un jeu du mode réseau local (liste séparée) : proposé à la copie sur la page « Ajouter ».
     {
@@ -813,7 +904,7 @@ void runSwitch(const fs::path& work) {
     SimHost host(backend, canvas);
     remote::SwitchAppOptions so;
     so.ports = ports;
-    so.version = "0.6.1";
+    so.version = "0.7.0";
 
     // 1er lancement : aucun PC associé. L'app demande l'adresse IP du PC, le PC affiche un
     // code, on le tape sur la Switch (une faute de frappe d'abord), et c'est connecté.
@@ -1672,7 +1763,7 @@ void runSwitchDrive(const fs::path& work) {
     host.files["settings.txt"] = "mode=cloud\n";
     remote::SwitchAppOptions so;
     so.ports = proto::Ports::fromBase(47950);
-    so.version = "0.6.1";
+    so.version = "0.7.0";
     so.autoConnect = false;
     so.http = google;
     so.googleClient = pc::testing::kTestClient;
@@ -1776,7 +1867,17 @@ void runSwitchDrive(const fs::path& work) {
     pcReady = settleCloud(pcPump, pcSide.cloud) && verdictOf(pcSide.cloud, "Star Garden") == model::Verdict::UpToDate &&
               verdictOf(pcSide.cloud, "Dusklight") == model::Verdict::UpToDate;
     check(pcReady, "Drive Switch : le PC envoie Dusklight et Star Garden");
-    pcSide.stop();
+    // Images choisies sur le PC (jeux de son mode local, mêmes emplacements) : sur le Drive à sa vérification.
+    writeTestPng(fx.root / "pcdrive" / "dusk.png", 64, kRed, kYellow);
+    writeTestPng(fx.root / "pcdrive" / "star.png", 64, kGreen, kBlue);
+    const std::string pcLocalDusk = localGameWithImage(pcSide.controller, "Dusklight", "sdmc:/switch/Dusklight/saves",
+                                                       pcGames / "Dusklight", fx.root / "pcdrive" / "dusk.png");
+    const bool starImage = !localGameWithImage(pcSide.controller, "Star Garden", "sdmc:/switch/StarGarden",
+                                               pcGames / "StarGarden", fx.root / "pcdrive" / "star.png").empty();
+    pcSide.cloud.checkAll();
+    settleCloud(pcPump, pcSide.cloud);
+    check(!pcLocalDusk.empty() && starImage && google->count("icon") == 2 && iconNamed(pcSide.cloud, "Dusklight"),
+          "Drive Switch : images du PC envoyees sur le Drive a sa verification (" + std::to_string(google->count("icon")) + ")");
 
     writeFile(fx.swRoot / "sd" / "switch" / "PixelQuest" / "save" / "game.dat", std::string(3500, 'q'));
     drive.checkAll();
@@ -1790,6 +1891,16 @@ void runSwitchDrive(const fs::path& work) {
                             verdict("Aventure Officielle") == model::Verdict::UpToDate && star && star->driveOnly;
     check(statusesOk, "Drive Switch : plus recent sur le Drive, plus recent sur la Switch, a jour, seulement sur le Drive" +
                           (statusesOk ? std::string() : " (" + seen + " )"));
+    {
+        const ui::IconImage* duskIcon = iconNamed(drive, "Dusklight");
+        const ui::IconImage* starIcon = iconNamed(drive, "Star Garden");
+        check(duskIcon && starIcon && duskIcon->width == 128 && duskIcon->height == 128 && colorAt(*duskIcon, 0.25f, kRed) &&
+                  colorAt(*duskIcon, 0.75f, kYellow) && colorAt(*starIcon, 0.25f, kGreen) && !iconNamed(drive, "Pixel Quest"),
+              "Drive Switch : images du PC recues (jeu de la Switch et jeu seulement sur le Drive), en 128 x 128");
+        size_t kept = 0;
+        for (const auto& [name, text] : host.files) kept += name.rfind("dicon_", 0) == 0 && text.size() == 12 + 128 * 128 * 4;
+        check(kept == 2 && host.files.count("drive_icons.txt"), "Drive Switch : images gardees sur la carte SD");
+    }
 
     // --- Captures, en anglais puis en français
     ui::Screens& screens = app.screens();
@@ -1854,6 +1965,24 @@ void runSwitchDrive(const fs::path& work) {
     screens.select("all");
     frames(3);
 
+    // --- Image changée sur le PC : remplacée sur le Drive, puis sur la Switch à sa vérification.
+    {
+        const model::GameInfo* before = gameNamed(drive, "Dusklight");
+        const uint32_t oldVersion = before ? before->iconVersion : 0;
+        writeTestPng(fx.root / "pcdrive" / "dusk2.png", 64, kPurple, kPurple);
+        pcSide.controller.setIcon(pcLocalDusk, "file", pc::pathToUtf8(fx.root / "pcdrive" / "dusk2.png"));
+        pcSide.cloud.checkAll();
+        settleCloud(pcPump, pcSide.cloud);
+        check(google->count("icon") == 2, "Drive Switch : image changee sur le PC, remplacee sur le Drive (pas en double)");
+        drive.checkAll();
+        settle();
+        const model::GameInfo* after = gameNamed(drive, "Dusklight");
+        const ui::IconImage* image = iconNamed(drive, "Dusklight");
+        check(after && after->iconVersion != oldVersion && image && colorAt(*image, 0.5f, kPurple),
+              "Drive Switch : nouvelle image sur la Switch apres sa verification");
+    }
+    pcSide.stop();
+
     // --- Jeu venu du Drive ajouté à cette Switch, puis reçu ; les autres synchronisés.
     err.clear();
     check(drive.updateGame(starId, "add", {}, err), "Drive Switch : Star Garden ajoute a cette Switch " + err);
@@ -1880,6 +2009,21 @@ void runSwitchDrive(const fs::path& work) {
     check(waitFor(pump, [&] { return drive.online() && drive.games().size() == 4; }, 15000),
           "Drive Switch : de retour, toujours connecte, avec ses 4 jeux");
     settle();
+    {
+        const ui::IconImage* dusk = iconNamed(drive, "Dusklight");
+        const ui::IconImage* star = iconNamed(drive, "Star Garden");
+        check(dusk && star && colorAt(*dusk, 0.5f, kPurple) && colorAt(*star, 0.75f, kBlue),
+              "Drive Switch : de retour, images relues sur la carte SD");
+    }
+
+    // --- Déconnexion : les images de ce compte sont effacées de la carte SD.
+    drive.signOut();
+    settle();
+    {
+        bool left = host.files.count("drive_icons.txt") > 0;
+        for (const auto& [name, text] : host.files) left = left || name.rfind("dicon_", 0) == 0;
+        check(!drive.online() && !left && !iconNamed(drive, "Dusklight"), "Drive Switch : deconnexion, images effacees");
+    }
     host.app = nullptr;
 }
 

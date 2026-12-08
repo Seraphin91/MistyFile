@@ -29,7 +29,9 @@
 #include "icons.hpp"
 #include "net.hpp"
 #include "pc_util.hpp"
+#include "png.hpp"
 #include "protocol.hpp"
+#include "qr.hpp"
 #include "remote_model.hpp"
 #include "secure.hpp"
 #include "selftest_cloud.hpp"
@@ -607,6 +609,241 @@ void testI18n() {
 #endif
 }
 
+
+// ---------------------------------------------------------------- QR code et images PNG
+
+// Multiplication GF(256) par tables (autre méthode que celle de core/qr) pour relire les codes.
+uint8_t gfMulTable(uint8_t a, uint8_t b) {
+    static uint8_t expTable[512];
+    static uint8_t logTable[256];
+    static bool ready = false;
+    if (!ready) {
+        int x = 1;
+        for (int i = 0; i < 255; ++i) {
+            expTable[i] = static_cast<uint8_t>(x);
+            logTable[x] = static_cast<uint8_t>(i);
+            x <<= 1;
+            if (x & 0x100) x ^= 0x11D;
+        }
+        for (int i = 255; i < 512; ++i) expTable[i] = expTable[i - 255];
+        ready = true;
+    }
+    if (a == 0 || b == 0) return 0;
+    return expTable[logTable[a] + logTable[b]];
+}
+
+// Relit un QR code comme un lecteur : repères, format (deux copies), démasquage, zigzag,
+// blocs, correction (syndromes nuls), puis le texte. "" : illisible.
+std::string readQr(const qr::Code& code, uint32_t* versionBits = nullptr) {
+    const int n = code.size;
+    if (n < 21 || (n - 17) % 4 != 0 || code.modules.size() != static_cast<size_t>(n) * n) return "";
+    const int ver = (n - 17) / 4;
+    auto dark = [&](int x, int y) { return code.dark(x, y); };
+    auto finder = [&](int x0, int y0) {
+        for (int dy = 0; dy < 7; ++dy) {
+            for (int dx = 0; dx < 7; ++dx) {
+                const int d = std::max(std::abs(dx - 3), std::abs(dy - 3));
+                if (dark(x0 + dx, y0 + dy) != (d != 2)) return false;
+            }
+        }
+        return true;
+    };
+    if (!finder(0, 0) || !finder(n - 7, 0) || !finder(0, n - 7) || !dark(8, n - 8)) return "";
+    uint32_t f1 = 0, f2 = 0;
+    for (int i = 0; i <= 5; ++i) f1 |= uint32_t(dark(8, i)) << i;
+    f1 |= uint32_t(dark(8, 7)) << 6 | uint32_t(dark(8, 8)) << 7 | uint32_t(dark(7, 8)) << 8;
+    for (int i = 9; i < 15; ++i) f1 |= uint32_t(dark(14 - i, 8)) << i;
+    for (int i = 0; i < 8; ++i) f2 |= uint32_t(dark(n - 1 - i, 8)) << i;
+    for (int i = 8; i < 15; ++i) f2 |= uint32_t(dark(8, n - 15 + i)) << i;
+    if (f1 != f2) return "";
+    int mask = -1;
+    for (int m = 0; m < 8; ++m) {
+        if (qr::formatBits(0, m) == f1) mask = m;  // niveau M
+    }
+    if (mask < 0) return "";
+    if (versionBits && ver >= 7) {
+        *versionBits = 0;
+        for (int i = 0; i < 18; ++i) *versionBits |= uint32_t(dark(n - 11 + i % 3, i / 3)) << i;
+    }
+
+    // Modules fixes, décrits zone par zone (table des repères d'alignement de la norme).
+    static const std::vector<std::vector<int>> kAlign = {{},           {},           {6, 18},      {6, 22},
+                                                         {6, 26},      {6, 30},      {6, 34},      {6, 22, 38},
+                                                         {6, 24, 42},  {6, 26, 46},  {6, 28, 50}};
+    std::vector<uint8_t> fixed(static_cast<size_t>(n) * n, 0);
+    auto mark = [&](int x0, int y0, int x1, int y1) {
+        for (int y = std::max(0, y0); y <= std::min(n - 1, y1); ++y) {
+            for (int x = std::max(0, x0); x <= std::min(n - 1, x1); ++x) fixed[static_cast<size_t>(y) * n + x] = 1;
+        }
+    };
+    mark(0, 0, 8, 8);
+    mark(n - 8, 0, n - 1, 8);
+    mark(0, n - 8, 8, n - 1);
+    mark(6, 0, 6, n - 1);
+    mark(0, 6, n - 1, 6);
+    const auto& centers = kAlign[static_cast<size_t>(ver)];
+    for (int cy : centers) {
+        for (int cx : centers) {
+            const bool corner = (cx == 6 && cy == 6) || (cx == 6 && cy == centers.back()) || (cx == centers.back() && cy == 6);
+            if (!corner) mark(cx - 2, cy - 2, cx + 2, cy + 2);
+        }
+    }
+    if (ver >= 7) {
+        mark(n - 11, 0, n - 9, 5);
+        mark(0, n - 11, 5, n - 9);
+    }
+
+    auto masked = [mask](int x, int y) {
+        switch (mask) {
+            case 0: return (x + y) % 2 == 0;
+            case 1: return y % 2 == 0;
+            case 2: return x % 3 == 0;
+            case 3: return (x + y) % 3 == 0;
+            case 4: return (x / 3 + y / 2) % 2 == 0;
+            case 5: return x * y % 2 + x * y % 3 == 0;
+            case 6: return (x * y % 2 + x * y % 3) % 2 == 0;
+            default: return ((x + y) % 2 + x * y % 3) % 2 == 0;
+        }
+    };
+    std::vector<uint8_t> raw;
+    uint8_t acc = 0;
+    int nbits = 0;
+    bool up = true;
+    for (int x = n - 1; x >= 1; x -= 2) {
+        if (x == 6) x = 5;
+        for (int k = 0; k < n; ++k) {
+            const int y = up ? n - 1 - k : k;
+            for (int col = x; col >= x - 1; --col) {
+                if (fixed[static_cast<size_t>(y) * n + col]) continue;
+                acc = static_cast<uint8_t>(acc << 1 | (dark(col, y) != masked(col, y)));
+                if (++nbits == 8) {
+                    raw.push_back(acc);
+                    acc = 0;
+                    nbits = 0;
+                }
+            }
+        }
+        up = !up;
+    }
+    const size_t total = static_cast<size_t>(qr::rawCodewords(ver));
+    if (raw.size() < total) return "";
+    raw.resize(total);
+
+    // Blocs : d'abord les données mélangées, puis les corrections.
+    const int blocks = qr::blockCount(ver), ec = qr::eccPerBlock(ver);
+    const int shortBlocks = blocks - static_cast<int>(total) % blocks;
+    const int shortData = static_cast<int>(total) / blocks - ec;
+    std::vector<std::vector<uint8_t>> parts(static_cast<size_t>(blocks));
+    size_t at = 0;
+    for (int i = 0; i <= shortData; ++i) {
+        for (int b = 0; b < blocks; ++b) {
+            if (i == shortData && b < shortBlocks) continue;
+            parts[static_cast<size_t>(b)].push_back(raw[at++]);
+        }
+    }
+    for (int i = 0; i < ec; ++i) {
+        for (int b = 0; b < blocks; ++b) parts[static_cast<size_t>(b)].push_back(raw[at++]);
+    }
+    std::vector<uint8_t> data;
+    for (int b = 0; b < blocks; ++b) {
+        const auto& part = parts[static_cast<size_t>(b)];
+        uint8_t alpha = 1;
+        for (int i = 0; i < ec; ++i) {  // c(alpha^i) doit valoir 0
+            uint8_t s = 0;
+            for (uint8_t c : part) s = static_cast<uint8_t>(gfMulTable(s, alpha) ^ c);
+            if (s != 0) return "";
+            alpha = gfMulTable(alpha, 2);
+        }
+        data.insert(data.end(), part.begin(), part.end() - ec);
+    }
+    // Mode « octets » (0100), longueur, texte.
+    size_t bit = 0;
+    auto take = [&](int count) {
+        uint32_t v = 0;
+        for (int i = 0; i < count; ++i, ++bit) {
+            if (bit / 8 >= data.size()) return uint32_t(0xFFFFFFFF);
+            v = v << 1 | ((data[bit / 8] >> (7 - bit % 8)) & 1);
+        }
+        return v;
+    };
+    if (take(4) != 4) return "";
+    const uint32_t len = take(ver < 10 ? 8 : 16);
+    std::string text;
+    for (uint32_t i = 0; i < len; ++i) {
+        const uint32_t c = take(8);
+        if (c > 255) return "";
+        text += static_cast<char>(c);
+    }
+    return text;
+}
+
+void testQr() {
+    std::cout << "QR code" << std::endl;
+    const std::vector<uint8_t> hello = {32, 91, 11, 120, 209, 114, 220, 77, 67, 64, 236, 17, 236};
+    const std::vector<uint8_t> helloEc = {168, 72, 22, 82, 217, 54, 156, 0, 46, 15, 180, 122, 16};
+    check(qr::reedSolomon(hello, 13) == helloEc, "QR : correction Reed-Solomon (exemple HELLO WORLD 1-Q)");
+    check(qr::formatBits(1, 0) == 0x77C4 && qr::formatBits(0, 0) == 0x5412 && qr::formatBits(3, 0) == 0x355F &&
+              qr::formatBits(2, 0) == 0x1689,
+          "QR : bits de format (table de la norme)");
+    const int expected[] = {16, 28, 44, 64, 86, 108, 124, 154, 182, 216};
+    bool capacity = true;
+    for (int v = 1; v <= 10; ++v) capacity = capacity && qr::dataCodewords(v) == expected[v - 1];
+    check(capacity, "QR : capacite des versions 1 a 10 en correction M (table de la norme)");
+
+    const std::string url = "https://www.google.com/device";
+    qr::Code code;
+    const bool urlOk = qr::encode(url, code) && code.size == 29 && readQr(code) == url;
+    check(urlOk, "QR : adresse de Google (version 3), relue telle quelle (" + std::to_string(code.size) + " modules)");
+    std::string longText;
+    for (int i = 0; i < 150; ++i) longText += static_cast<char>('a' + i % 26);
+    uint32_t versionBits = 0;
+    check(qr::encode(longText, code) && code.size == 49 && readQr(code, &versionBits) == longText,
+          "QR : 150 caracteres (version 8, 4 blocs), relus tels quels");
+    check(versionBits == 0x085BC, "QR : information de version 8 (table de la norme)");
+    const std::string most(213, 'x');
+    check(qr::encode(most, code) && code.size == 57 && readQr(code) == most, "QR : 213 octets (version 10, la plus grande)");
+    check(!qr::encode(most + "x", code) && !qr::encode("", code), "QR : texte vide ou trop long refuse");
+    bool all = true;
+    for (size_t len = 1; len <= 120 && all; len += 7) {
+        std::string t;
+        for (size_t i = 0; i < len; ++i) t += static_cast<char>(32 + (i * 37 + len) % 95);
+        all = qr::encode(t, code) && readQr(code) == t;
+    }
+    check(all, "QR : textes de 1 a 120 caracteres, tous relus");
+}
+
+void testPng() {
+    std::cout << "Images PNG" << std::endl;
+    const int w = 64, h = 40;
+    std::vector<uint8_t> rgba(static_cast<size_t>(w) * h * 4);
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            uint8_t* p = &rgba[(static_cast<size_t>(y) * w + x) * 4];
+            p[0] = static_cast<uint8_t>(x * 4);
+            p[1] = static_cast<uint8_t>(y * 6);
+            p[2] = static_cast<uint8_t>((x * y) & 0xFF);
+            p[3] = static_cast<uint8_t>(x < 8 ? 0 : 255 - y);
+        }
+    }
+    std::string file;
+    int rw = 0, rh = 0;
+    std::vector<uint8_t> back;
+    const bool encoded = png::encode(w, h, rgba.data(), file) && file.size() < rgba.size();
+    check(encoded, "PNG : image compressee (" + std::to_string(file.size()) + " octets au lieu de " + std::to_string(rgba.size()) + ")");
+    check(png::decode(file, 256, rw, rh, back) && rw == w && rh == h && back == rgba, "PNG : relue a l'identique");
+    check(!png::decode(file, 32, rw, rh, back), "PNG : image plus grande que permis refusee");
+    std::string broken = file;
+    broken[broken.size() / 2] = static_cast<char>(broken[broken.size() / 2] ^ 0x5A);
+    check(!png::decode(broken, 256, rw, rh, back), "PNG : fichier abime refuse");
+    check(!png::decode(file.substr(0, file.size() - 20), 256, rw, rh, back) && !png::decode("", 256, rw, rh, back) &&
+              !png::decode(std::string(500, 'x'), 256, rw, rh, back),
+          "PNG : fichier coupe, vide ou quelconque refuse");
+    std::vector<uint8_t> big(256u * 256u * 4u, 200);
+    int bw = 256, bh = 256;
+    png::shrink(bw, bh, big, 128);
+    check(bw == 128 && bh == 128 && big.size() == 128u * 128u * 4u && big[0] == 200, "PNG : image reduite de 256 a 128");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -656,6 +893,8 @@ int main(int argc, char** argv) {
 
     testCrypto();
     testI18n();
+    testQr();
+    testPng();
     testChannel(47935);
     testSpeed(47936);
     {

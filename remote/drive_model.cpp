@@ -10,6 +10,8 @@
 
 #include "crypto.hpp"
 #include "i18n.hpp"
+#include "png.hpp"
+#include "remote_model.hpp"
 #include "switch_app.hpp"
 #include "zip.hpp"
 
@@ -34,6 +36,30 @@ namespace {
 constexpr const char* kAccountFile = "google_account.txt";
 constexpr const char* kSealLabel = "MistyFile Google account v1";
 constexpr uint64_t kMaxZip = 8ull * 1024 * 1024 * 1024;
+constexpr const char* kIconList = "drive_icons.txt";
+constexpr int kIconMax = 128;  // côté des images gardées (comme celles du mode local)
+
+// Image reçue du Drive, sur la carte SD : "dicon_<clé>.rgba" (format de RemoteModel::encodeIcon).
+std::string iconFile(const std::string& key) { return "dicon_" + key + ".rgba"; }
+
+std::string hex8(uint32_t v) {
+    char buf[9];
+    std::snprintf(buf, sizeof(buf), "%08x", v);
+    return buf;
+}
+
+bool parseHex8(const std::string& text, uint32_t& v) {
+    if (text.size() != 8) return false;
+    v = 0;
+    for (char c : text) {
+        int d;
+        if (c >= '0' && c <= '9') d = c - '0';
+        else if (c >= 'a' && c <= 'f') d = c - 'a' + 10;
+        else return false;
+        v = (v << 4) | static_cast<uint32_t>(d);
+    }
+    return true;
+}
 
 void wipe(std::string& secret) {
     if (!secret.empty()) crypto::wipe(&secret[0], secret.size());
@@ -128,6 +154,9 @@ void DriveModel::start(const DriveOptions& options) {
     progress("", 0, 0);
     dirty_ = true;
     loadGames();
+    loadIcons();
+    iconKeys_.clear();
+    iconsFetched_.clear();  // le thread du Drive est arrêté
 
     // Compte enregistré : seulement s'il se déchiffre avec la clé de cette console.
     std::istringstream in(host_.loadText(kAccountFile));
@@ -190,6 +219,87 @@ void DriveModel::loadGames() {
 
 void DriveModel::saveGames() {
     if (!host_.saveText(cloud::kListFile, cloud::listToJson(list_))) addLog(tr("Setting not saved to the SD card"));
+}
+
+// ---------------------------------------------------------------- Images reçues du Drive
+
+// drive_icons.txt : une ligne "<clé> <version>" par image gardée ; les pixels sont lus au
+// premier affichage seulement.
+void DriveModel::loadIcons() {
+    icons_.clear();
+    std::istringstream in(host_.loadText(kIconList));
+    std::string line;
+    while (std::getline(in, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.size() != 64 + 1 + 8 || line[64] != ' ') continue;
+        const std::string key = line.substr(0, 64);
+        uint32_t version = 0;
+        if (!cloud::validKey(key) || !parseHex8(line.substr(65), version) || version == 0) continue;
+        icons_[key].version = version;
+    }
+}
+
+void DriveModel::saveIcons() {
+    std::string text = "; Game images received from Google Drive (dicon_<key>.rgba)\n";
+    for (const auto& [key, d] : icons_) text += key + " " + hex8(d.version) + "\n";
+    host_.saveText(kIconList, text);
+}
+
+void DriveModel::storeIcon(const std::string& key, ui::IconImage image) {
+    if (!online()) return;  // déconnecté pendant la réception
+    host_.saveText(iconFile(key), RemoteModel::encodeIcon(image));  // sinon : gardée pour cette fois
+    DriveIcon& d = icons_[key];
+    d.version = image.version;
+    d.loaded = true;
+    d.image = std::move(image);
+    saveIcons();
+    dirty_ = true;
+}
+
+// Après une vérification : les images des jeux qui ne sont plus nulle part partent.
+void DriveModel::pruneIcons() {
+    if (!snap_) return;
+    bool changed = false;
+    for (auto it = icons_.begin(); it != icons_.end();) {
+        if (snap_->find(it->first) || list_.findKey(it->first)) {
+            ++it;
+            continue;
+        }
+        host_.removeFile(iconFile(it->first));
+        it = icons_.erase(it);
+        changed = true;
+    }
+    if (changed) {
+        saveIcons();
+        dirty_ = true;
+    }
+}
+
+// Déconnexion : les images venaient de l'ancien compte.
+void DriveModel::dropIcons() {
+    for (const auto& [key, d] : icons_) host_.removeFile(iconFile(key));
+    icons_.clear();
+    iconKeys_.clear();
+    host_.removeFile(kIconList);
+}
+
+const ui::IconImage* DriveModel::icon(const std::string& id) {
+    auto key = iconKeys_.find(id);
+    if (key == iconKeys_.end()) return nullptr;
+    auto it = icons_.find(key->second);
+    if (it == icons_.end()) return nullptr;
+    DriveIcon& d = it->second;
+    if (!d.loaded) {  // lue une seule fois, au premier affichage
+        d.loaded = true;
+        if (!RemoteModel::decodeIcon(host_.loadText(iconFile(it->first)), d.image) || d.image.version != d.version) {
+            host_.removeFile(iconFile(it->first));  // abîmée ou absente : redemandée au prochain lancement
+            icons_.erase(it);
+            saveIcons();
+            dirty_ = true;
+            return nullptr;
+        }
+    }
+    return &d.image;
 }
 
 // Identifiant libre : ni dans la liste, ni déjà montré pour un jeu seulement sur le Drive.
@@ -309,6 +419,9 @@ void DriveModel::queue(Job job) {
     }
     if (job.kind == Job::Kind::Trash) states_[job.id].pending++;
     if (job.kind == Job::Kind::Sync || job.kind == Job::Kind::Trash) transfers_++;
+    if (job.kind == Job::Kind::Check || job.kind == Job::Kind::Sync) {
+        for (const auto& [key, d] : icons_) job.iconHave[key] = d.version;
+    }
     job.device = host_.deviceName();
     {
         std::lock_guard<std::mutex> lock(queueMutex_);
@@ -406,6 +519,13 @@ void DriveModel::rebuild() {
     settings_.autoCheck = list_.autoCheck;
     const bool driveKnown = snap_ != nullptr;
     games_.clear();
+    iconKeys_.clear();
+    const auto showIcon = [this](const std::string& key, model::GameInfo& info) {
+        auto d = icons_.find(key);
+        if (d == icons_.end()) return;
+        info.iconVersion = d->second.version;
+        iconKeys_[info.id] = key;
+    };
     std::set<std::string> localKeys;
     for (const auto& g : list_.games) {
         const std::string key = cloud::gameKey(g.loc);
@@ -441,6 +561,7 @@ void DriveModel::rebuild() {
         info.lastSync = g.sync;
         info.lastFrom = g.from;
         info.backupsKeep = g.backupsKeep;
+        showIcon(key, info);
         if (st.local.busy) {
             info.verdict = Verdict::Busy;
         } else if (!st.localError.empty()) {
@@ -496,6 +617,7 @@ void DriveModel::rebuild() {
             info.swFiles = r.save.files;
             info.swBytes = r.save.bytes;
             info.swHash = r.save.hash;
+            showIcon(key, info);
             extra.push_back(std::move(info));
         }
         std::sort(extra.begin(), extra.end(),
@@ -714,6 +836,7 @@ void DriveModel::signOut() {
     // Un autre compte peut avoir d'autres saves : plus de référence, les différences deviennent
     // des conflits (l'utilisateur choisit) au lieu d'être copiées d'office.
     if (cloud::clearReferences(list_)) saveGames();
+    dropIcons();
     for (auto& [id, st] : states_) st.lastMessage.clear();
     Job job;
     job.kind = Job::Kind::SignOut;
@@ -770,6 +893,7 @@ void DriveModel::run() {
                 google::revoke(*http_, token);
                 wipe(token);
                 wipe(job.token);
+                iconsFetched_.clear();  // images de l'ancien compte
                 break;
             }
             case Job::Kind::Check: runCheck(job); break;
@@ -895,6 +1019,7 @@ void DriveModel::runCheck(const Job& job) {
     auto snap = std::make_shared<cloud::Snapshot>();
     std::string err;
     const bool ok = store_->scan(*snap, err);
+    if (ok) store_->tidy(*snap);  // dossiers d'avant la 0.7 rangés dans MistyFile/switch
     if (drive_->cancelled()) err.clear();
     std::vector<std::pair<std::string, Outcome>> locals;
     for (const auto& t : job.games) {
@@ -914,7 +1039,10 @@ void DriveModel::runCheck(const Job& job) {
         }
         for (const auto& t : games) finishGame(t.id, true, "");
         refreshReferences();
+        if (ok) pruneIcons();
     });
+    // Les images après les statuts (qui s'affichent sans les attendre).
+    if (ok && !drive_->cancelled() && !stopping_) syncIcons(job, *snap);
 }
 
 void DriveModel::runSync(const Job& job) {
@@ -945,10 +1073,36 @@ void DriveModel::runSync(const Job& job) {
             refreshReferences();
         });
     }
+    if (!drive_->cancelled() && !stopping_) syncIcons(job, snap);
     post([this] {
         transfers_--;
         dirty_ = true;
     });
+}
+
+// Images mises sur le Drive par un autre appareil (le PC) : reçues pour les jeux affichés ici
+// dont l'image est nouvelle ou a changé. Un échec de réseau est sans gravité : l'image est
+// redemandée à la vérification suivante.
+void DriveModel::syncIcons(const Job& job, const cloud::Snapshot& snap) {
+    for (const auto& [key, r] : snap.games) {
+        if (drive_->cancelled() || stopping_) return;
+        if (!r.hasIcon || !r.hasSave) continue;
+        const uint32_t version = cloud::iconVersion(r.icon.hash);
+        auto have = job.iconHave.find(key);
+        auto fetched = iconsFetched_.find(key);
+        if ((have != job.iconHave.end() && have->second == version) ||
+            (fetched != iconsFetched_.end() && fetched->second == version)) {
+            continue;
+        }
+        std::string file, err;
+        if (!store_->getIcon(r.icon, file, err)) continue;
+        iconsFetched_[key] = version;  // même illisible : pas redemandée tant qu'elle ne change pas
+        ui::IconImage image;
+        if (!png::decode(file, 1024, image.width, image.height, image.rgba)) continue;
+        png::shrink(image.width, image.height, image.rgba, kIconMax);
+        image.version = version;
+        post([this, key = key, image = std::move(image)]() mutable { storeIcon(key, std::move(image)); });
+    }
 }
 
 void DriveModel::syncOne(const GameTask& task, SyncMode mode, cloud::Snapshot& snap, Outcome& out) {

@@ -3,6 +3,8 @@
 #include <shellapi.h>
 #include <shobjidl.h>
 
+#include <cstring>
+
 #include "i18n.hpp"
 
 namespace sb::gui {
@@ -111,6 +113,34 @@ bool openWebPage(const std::string& url) {
     }
     const std::wstring wide = widen(url);
     return reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr, L"open", wide.c_str(), nullptr, nullptr, SW_SHOWNORMAL)) > 32;
+}
+
+bool copyToClipboard(HWND owner, const std::string& utf8) {
+    const std::wstring wide = widen(utf8);
+    const size_t bytes = (wide.size() + 1) * sizeof(wchar_t);
+    HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+    if (!mem) return false;
+    void* dst = GlobalLock(mem);
+    if (!dst) {
+        GlobalFree(mem);
+        return false;
+    }
+    std::memcpy(dst, wide.c_str(), bytes);
+    GlobalUnlock(mem);
+    // Une autre application peut garder le presse-papiers un court instant : quelques essais.
+    bool open = false;
+    for (int i = 0; i < 5 && !open; ++i) {
+        open = OpenClipboard(owner) != FALSE;
+        if (!open) Sleep(10);
+    }
+    if (!open) {
+        GlobalFree(mem);
+        return false;
+    }
+    const bool ok = EmptyClipboard() && SetClipboardData(CF_UNICODETEXT, mem) != nullptr;
+    CloseClipboard();
+    if (!ok) GlobalFree(mem);  // sinon, la mémoire appartient maintenant au presse-papiers
+    return ok;
 }
 
 }  // namespace sb::gui

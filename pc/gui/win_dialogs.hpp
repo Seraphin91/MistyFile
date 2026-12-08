@@ -24,4 +24,7 @@ bool openInExplorer(const std::string& utf8);
 // Ouvre une page web (https:// seulement) dans le navigateur par défaut.
 bool openWebPage(const std::string& url);
 
+// Met un texte dans le presse-papiers de Windows. false si une autre application le garde.
+bool copyToClipboard(HWND owner, const std::string& utf8);
+
 }  // namespace sb::gui

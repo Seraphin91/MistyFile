@@ -101,7 +101,7 @@ bool SwitchApp::start() {
     // ou un ordinateur), pages de la console (copies de sécurité), journal.
     std::vector<ui::ExtraPage> drivePages;
     drivePages.push_back({"google", N_("Google account"), ui::Glyph::Cloud,
-                          [this] { ui::drawGooglePage(*drive_, *driveScreens_, nullptr); }, false});
+                          [this] { ui::drawGooglePage(*drive_, *driveScreens_, nullptr, nullptr); }, false});
     for (auto& page : hostPages_) drivePages.push_back(page);
     drivePages.push_back({"log", N_("Log"), ui::Glyph::Log, [this] { drawLogPage(); }, true});
     driveScreens_->setExtras(std::move(drivePages));

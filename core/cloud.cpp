@@ -11,7 +11,8 @@
 namespace sb::cloud {
 namespace {
 
-constexpr const char* kProp = "mf";  // type d'élément : root, game, save, old
+constexpr const char* kProp = "mf";  // type d'élément : root, game, save, old, icon
+constexpr const char* kIconName = "icon.png";
 constexpr const char* kRootName = "MistyFile";
 constexpr size_t kMaxName = 200;
 
@@ -160,6 +161,24 @@ std::string fileName(const std::string& name) {
     return out.empty() ? std::string("Game") : out;
 }
 
+uint32_t iconVersion(const std::string& hash) {
+    uint32_t v = 0;
+    for (size_t i = 0; i < 8 && i < hash.size(); ++i) {
+        const char c = hash[i];
+        const uint32_t d = c >= '0' && c <= '9' ? static_cast<uint32_t>(c - '0')
+                           : c >= 'a' && c <= 'f' ? static_cast<uint32_t>(c - 'a' + 10)
+                                                  : 0;
+        v = v << 4 | d;
+    }
+    return v ? v : 1;  // 0 veut dire « pas d'image »
+}
+
+std::string iconHash(const std::string& png) {
+    Sha256 sha;
+    sha.update(png.data(), png.size());
+    return Sha256::toHex(sha.finish());
+}
+
 const RemoteGame* Snapshot::find(const std::string& key) const {
     auto it = games.find(key);
     return it == games.end() ? nullptr : &it->second;
@@ -169,7 +188,7 @@ namespace {
 
 // Range les fichiers marqués par MistyFile : dossier racine, dossier de chaque jeu, saves.
 void collect(const std::vector<google::File>& files, Snapshot& snap) {
-    std::string rootCreated;
+    std::string rootCreated, switchCreated;
     std::map<std::string, std::string> folderCreated;
     std::map<std::string, std::vector<SaveFile>> saves;
     for (const auto& f : files) {
@@ -183,6 +202,13 @@ void collect(const std::vector<google::File>& files, Snapshot& snap) {
             }
             continue;
         }
+        if (type == "platform" && f.folder) {
+            if (prop(f, "platform") == "switch" && (snap.switchId.empty() || f.created < switchCreated)) {
+                snap.switchId = f.id;
+                switchCreated = f.created;
+            }
+            continue;
+        }
         const std::string key = prop(f, "key");
         if (!validKey(key)) continue;
         if (type == "game" && f.folder) {
@@ -193,11 +219,21 @@ void collect(const std::vector<google::File>& files, Snapshot& snap) {
             g.key = key;
             g.folderId = f.id;
             g.folderName = f.name;
+            g.folderParent = f.parent;
             g.description = f.description;
             g.hasMeta = metaFromJson(f.description, g.meta);
         } else if ((type == "save" || type == "old") && !f.folder) {
             SaveFile s;
             if (parseSave(f, s)) saves[key].push_back(std::move(s));
+        } else if (type == "icon" && !f.folder) {
+            // Deux images envoyées en même temps par deux appareils : la plus récente compte.
+            const std::string hash = lower(prop(f, "hash"));
+            if (!agent::isHex(hash, 64) || f.size == 0 || f.size > kMaxIconFile) continue;
+            RemoteGame& g = snap.games[key];
+            if (g.hasIcon && g.icon.created >= f.created) continue;
+            g.key = key;
+            g.hasIcon = true;
+            g.icon = IconFile{f.id, hash, f.size, f.created};
         }
     }
     for (auto& [key, list] : saves) {
@@ -238,16 +274,43 @@ bool Store::ensureRoot(Snapshot& snap, std::string& err) {
     return true;
 }
 
+// MistyFile/switch : les jeux de la Switch (d'autres consoles auront leur dossier à côté).
+bool Store::ensureSwitch(Snapshot& snap, std::string& err) {
+    if (!snap.switchId.empty()) return true;
+    if (!ensureRoot(snap, err)) return false;
+    google::File folder;
+    if (!drive_.createFolder("switch", snap.rootId, "", {{kProp, "platform"}, {"platform", "switch"}}, folder, err)) {
+        return false;
+    }
+    snap.switchId = folder.id;
+    return true;
+}
+
+void Store::tidy(Snapshot& snap) {
+    for (auto& [key, game] : snap.games) {
+        if (game.folderId.empty() || game.folderParent.empty() || game.folderParent == snap.switchId) continue;
+        if (game.folderParent != snap.rootId) continue;  // rangé ailleurs à la main : laissé où il est
+        std::string err;
+        google::File moved;
+        if (!ensureSwitch(snap, err) ||
+            !drive_.update(game.folderId, "", nullptr, {}, moved, err, snap.switchId, game.folderParent)) {
+            return;
+        }
+        game.folderParent = snap.switchId;
+    }
+}
+
 bool Store::ensureFolder(Snapshot& snap, RemoteGame& game, const GameMeta& meta, std::string& err) {
     const std::string name = fileName(meta.name);
     const std::string description = metaToJson(meta);
     if (game.folderId.empty()) {
-        if (!ensureRoot(snap, err)) return false;
+        if (!ensureSwitch(snap, err)) return false;
         google::File folder;
-        if (!drive_.createFolder(name, snap.rootId, description, {{kProp, "game"}, {"key", game.key}}, folder, err)) {
+        if (!drive_.createFolder(name, snap.switchId, description, {{kProp, "game"}, {"key", game.key}}, folder, err)) {
             return false;
         }
         game.folderId = folder.id;
+        game.folderParent = snap.switchId;
     } else if (game.folderName != name || game.description != description) {
         // Nom ou emplacement changé : sans gravité si cela échoue (corrigé à la prochaine fois).
         google::File folder;
@@ -363,6 +426,62 @@ bool Store::trashGame(Snapshot& snap, const std::string& key, std::string& err) 
         if (!f.folder && !folders.count(f.parent) && !drive_.trash(f.id, err)) return false;
     }
     snap.games.erase(key);
+    return true;
+}
+
+bool Store::putIcon(Snapshot& snap, const std::string& key, const GameMeta& meta, const std::string& png,
+                    std::string& err) {
+    if (!validKey(key)) {
+        err = tr("Unknown game");
+        return false;
+    }
+    if (png.empty() || png.size() > kMaxIconFile) {
+        err = tr("Image too large");
+        return false;
+    }
+    RemoteGame& game = snap.games[key];
+    game.key = key;
+    const std::string hash = iconHash(png);
+    if (game.hasIcon && game.icon.hash == hash) return true;
+    if (!ensureFolder(snap, game, meta, err)) return false;
+    const std::map<std::string, std::string> props = {{kProp, "icon"}, {"key", key}, {"hash", hash}};
+    auto read = [&png](uint64_t offset, void* buf, size_t len) -> size_t {
+        if (offset >= png.size()) return 0;
+        const size_t n = std::min<size_t>(len, png.size() - static_cast<size_t>(offset));
+        std::memcpy(buf, png.data() + offset, n);
+        return n;
+    };
+    google::File file;
+    bool sent = false;
+    if (game.hasIcon) {  // nouveau contenu de la même image ; supprimée entre-temps : une nouvelle
+        std::string ignored;
+        sent = drive_.upload(game.icon.id, kIconName, "", "image/png", props, read, png.size(), file, ignored);
+    }
+    if (!sent && !drive_.upload("", kIconName, game.folderId, "image/png", props, read, png.size(), file, err)) {
+        return false;
+    }
+    game.hasIcon = true;
+    game.icon = IconFile{file.id, hash, png.size(), file.created};
+    return true;
+}
+
+bool Store::getIcon(const IconFile& icon, std::string& png, std::string& err) {
+    std::string data;
+    auto sink = [&data](const void* bytes, size_t len) {
+        if (data.size() + len > kMaxIconFile) return false;
+        data.append(static_cast<const char*>(bytes), len);
+        return true;
+    };
+    auto restart = [&data] {
+        data.clear();
+        return true;
+    };
+    if (!drive_.download(icon.id, sink, restart, err)) return false;
+    if (data.size() != icon.size || iconHash(data) != icon.hash) {
+        err = tr("Damaged image on Google Drive");
+        return false;
+    }
+    png = std::move(data);
     return true;
 }
 

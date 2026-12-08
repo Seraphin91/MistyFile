@@ -72,7 +72,9 @@ add_library(sb_core STATIC
     core/model.cpp
     core/net.cpp
     core/nro.cpp
+    core/png.cpp
     core/protocol.cpp
+    core/qr.cpp
     core/secure.cpp
     core/sha256.cpp
     core/tree.cpp

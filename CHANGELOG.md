@@ -2,6 +2,20 @@
 
 Les numéros suivent le [versionnage sémantique](https://semver.org/lang/fr/). Le PC et la Switch doivent toujours avoir la même version.
 
+## [0.7.0] - 2026-12-08
+
+### Fonctionnalités
+- **QR code sur la page « Compte Google »**, sur le PC et sur la Switch : scannez-le avec un téléphone pour ouvrir directement la page de Google, puis saisissez le code affiché.
+- **Images des jeux partagées par Google Drive** : l'image d'un jeu sur le PC (celle du jeu du mode Réseau local au même emplacement sur la Switch) part sur le Drive à la vérification ou à la synchronisation suivante. Elle s'affiche ensuite sur la Switch et sur les autres PC en mode Google Drive, après leur vérification. Une image changée sur le PC est remplacée sur le Drive (jamais en double), puis sur la Switch.
+- La Switch garde les images reçues sur la carte SD (`sdmc:/config/MistyFile/dicon_*.rgba`, 128 x 128) : elles restent affichées hors ligne.
+- **Nouveau rangement sur le Drive** : `MistyFile/switch/<jeu>/` (de la place pour d'autres consoles plus tard). Les dossiers de jeux déjà sur le Drive y sont déplacés tout seuls à la vérification suivante, sans rien renvoyer.
+- Page « Compte Google » du PC : l'adresse de la page de Google est un lien (clic : elle s'ouvre dans le navigateur), et un bouton **Copier** suit l'adresse et le code.
+
+### Sécurité
+- Les images passent par le Drive en PNG et sont vérifiées avant d'être affichées : empreinte SHA-256, 1 Mo au plus, format contrôlé (un fichier abîmé ou trafiqué est refusé, jamais lu hors limites).
+- QR code et PNG sont faits par MistyFile (aucune nouvelle bibliothèque), et testés.
+- À la déconnexion du compte Google, les images reçues de ce compte sont effacées (PC et Switch).
+
 ## [0.6.1] - 2026-12-08
 
 ### Fonctionnalités

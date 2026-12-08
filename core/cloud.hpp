@@ -6,6 +6,7 @@
 //     <nom du jeu>/                    un dossier par jeu          mf=game, key ; description : le jeu (JSON)
 //       <nom du jeu>.zip               la save actuelle            mf=save, key, hash, files, bytes, date, from, dev
 //       <nom du jeu> (<date>).zip      ses anciennes versions      mf=old, mêmes propriétés
+//       icon.png                       son image (PNG 256 x 256)   mf=icon, key, hash (SHA-256 du fichier)
 //
 // Chaque élément est reconnu à ses propriétés (appProperties), jamais à son nom ni à sa place :
 // renommer ou déplacer un fichier dans le Drive ne casse rien. MistyFile ne voit que les
@@ -54,20 +55,38 @@ struct SaveFile {
     std::string created;  // RFC 3339, horloge de Google : ordre des versions
 };
 
+// Image d'un jeu, partagée par tous les appareils : envoyée par celui qui en a une (le PC, ou la
+// Switch pour un jeu installé), reçue par les autres. Vérifiée à la réception (empreinte, taille).
+constexpr uint64_t kMaxIconFile = 1024 * 1024;
+struct IconFile {
+    std::string id;
+    std::string hash;  // SHA-256 du fichier PNG (hexadécimal)
+    uint64_t size = 0;
+    std::string created;
+};
+// Version d'une image pour l'interface (32 premiers bits de l'empreinte, jamais 0).
+uint32_t iconVersion(const std::string& hash);
+// Empreinte d'un fichier d'image (SHA-256, hexadécimal).
+std::string iconHash(const std::string& png);
+
 struct RemoteGame {
     std::string key;
     std::string folderId;  // "" : pas encore de dossier
     std::string folderName;
+    std::string folderParent;  // dossier qui le contient (ancien rangement : MistyFile directement)
     std::string description;
     bool hasMeta = false;
     GameMeta meta;
     bool hasSave = false;
     SaveFile save;                // la plus récente
     std::vector<SaveFile> older;  // anciennes versions, de la plus récente à la plus ancienne
+    bool hasIcon = false;
+    IconFile icon;                // la plus récente
 };
 
 struct Snapshot {
     std::string rootId;                       // "" : rien encore sur le Drive
+    std::string switchId;                     // MistyFile/switch ("" : pas encore créé) ; d'autres consoles plus tard
     std::map<std::string, RemoteGame> games;  // par clé
     const RemoteGame* find(const std::string& key) const;
 };
@@ -90,8 +109,19 @@ public:
     // Met le dossier du jeu, et tout ce qui lui appartient, dans la corbeille du Drive.
     bool trashGame(Snapshot& snap, const std::string& key, std::string& err);
 
+    // Image du jeu (fichier PNG) : remplace la précédente, dans le dossier du jeu (créé au besoin).
+    // Rien n'est envoyé si le Drive a déjà la même. snap est mis à jour.
+    bool putIcon(Snapshot& snap, const std::string& key, const GameMeta& meta, const std::string& png, std::string& err);
+    // Contenu de l'image, vérifié : taille et empreinte annoncées.
+    bool getIcon(const IconFile& icon, std::string& png, std::string& err);
+
+    // Range dans MistyFile/switch les dossiers de jeux d'avant (directement dans MistyFile).
+    // Sans gravité si cela échoue : refait à la vérification suivante.
+    void tidy(Snapshot& snap);
+
 private:
     bool ensureRoot(Snapshot& snap, std::string& err);
+    bool ensureSwitch(Snapshot& snap, std::string& err);
     bool ensureFolder(Snapshot& snap, RemoteGame& game, const GameMeta& meta, std::string& err);
 
     google::Drive& drive_;

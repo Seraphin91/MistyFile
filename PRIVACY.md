@@ -13,7 +13,7 @@ Les sauvegardes passent directement entre votre PC et votre Switch, chiffrées, 
 MistyFile ne se connecte à un compte Google que si vous le choisissez.
 
 - **Autorisation demandée** : `drive.file` uniquement. MistyFile n'a accès qu'aux fichiers et dossiers qu'il a lui-même créés. Il ne voit aucun autre fichier de votre Drive.
-- **Ce que MistyFile fait sur votre Drive** : il crée un dossier « MistyFile », y envoie vos sauvegardes (fichiers zip) et la liste de vos jeux, les relit pour les recevoir sur vos appareils, et met à la corbeille les anciennes copies au-delà du nombre que vous avez choisi ou les jeux que vous retirez.
+- **Ce que MistyFile fait sur votre Drive** : il crée un dossier « MistyFile », y envoie vos sauvegardes (fichiers zip), la liste de vos jeux et leurs images (fichiers PNG), les relit pour les recevoir sur vos appareils, et met à la corbeille les anciennes copies au-delà du nombre que vous avez choisi ou les jeux que vous retirez.
 - **Adresse e-mail** : MistyFile lit l'adresse de votre compte Google pour afficher « Connecté en tant que … ». Elle reste sur votre appareil.
 - **Autorisation de connexion** : elle est gardée chiffrée sur votre appareil uniquement (par Windows sur le PC, avec une clé liée à la console sur la Switch).
 - Les échanges avec Google se font en HTTPS, directement entre votre appareil et Google.
@@ -56,7 +56,7 @@ Save data travels directly between your PC and your Switch, encrypted, over your
 MistyFile connects to a Google account only if you choose to.
 
 - **Permission requested**: `drive.file` only. MistyFile can access only the files and folders it created itself. It cannot see any other file in your Drive.
-- **What MistyFile does in your Drive**: it creates a "MistyFile" folder, uploads your save data (zip files) and your game list there, reads them back to deliver them to your devices, and moves to the trash older copies beyond the number you chose, or games you remove.
+- **What MistyFile does in your Drive**: it creates a "MistyFile" folder, uploads your save data (zip files), your game list and their images (PNG files) there, reads them back to deliver them to your devices, and moves to the trash older copies beyond the number you chose, or games you remove.
 - **Email address**: MistyFile reads your Google account's address to show "Signed in as …". It stays on your device.
 - **Sign-in authorization**: it is stored encrypted on your device only (by Windows on the PC, with a key tied to the console on the Switch).
 - All exchanges with Google use HTTPS, directly between your device and Google.

@@ -39,7 +39,7 @@ Il y a deux apps, une sur le PC et une sur la Switch. Elles ne tournent que lors
 - **Chiffrement de bout en bout** : X25519 et ChaCha20-Poly1305 sur chaque message, connexions limitées au réseau local.
 - **Rapide** : SHA-256 accéléré par le processeur (PC et Switch), chiffrement vectorisé. Le Wi-Fi de la Switch reste le seul frein.
 - **Google Drive (PC et Switch)** : synchronisez vos sauvegardes avec votre Google Drive, avec leurs anciennes versions, depuis le PC comme depuis la Switch, sans être sur le même réseau. Rien à configurer : connexion par code, sans mot de passe dans MistyFile. MistyFile ne voit que les fichiers qu'il a créés.
-- **Icônes des jeux** : l'icône du jeu ou du `.nro`, ou une image de votre choix, identique sur le PC et la Switch.
+- **Icônes des jeux** : l'icône du jeu ou du `.nro`, ou une image de votre choix, identique sur le PC et la Switch, aussi en mode Google Drive.
 - **Anglais et français**, réglage commun aux deux apps.
 
 ## Prérequis
@@ -132,14 +132,16 @@ Ces informations sont gardées dans `sdmc:/config/MistyFile/` : un fichier `offl
 
 Le mode **Google Drive** de l'écran d'accueil range vos sauvegardes dans un dossier « MistyFile » de votre Google Drive. Le PC et la Switch s'y synchronisent chacun de leur côté, sans être sur le même réseau ni allumés en même temps : par exemple, envoyez la sauvegarde depuis la Switch, puis recevez-la sur le PC plus tard.
 
-1. **Compte Google → Se connecter à Google.** MistyFile affiche un code. Sur un téléphone ou un ordinateur, ouvrez `google.com/device`, saisissez le code et autorisez MistyFile. Votre mot de passe n'entre jamais dans MistyFile. Rien d'autre à configurer.
+1. **Compte Google → Se connecter à Google.** MistyFile affiche un code. Sur un téléphone ou un ordinateur, ouvrez `google.com/device` (ou scannez le QR code affiché avec un téléphone), saisissez le code et autorisez MistyFile. Sur le PC, cliquez sur l'adresse pour ouvrir la page, ou utilisez les boutons **Copier**. Votre mot de passe n'entre jamais dans MistyFile. Rien d'autre à configurer.
 2. **Ajouter un jeu** à la liste de ce mode : sur la Switch, son emplacement de sauvegarde ; sur le PC, son emplacement sur la Switch et son dossier PC. Sur le PC, un jeu du mode Réseau local peut être copié en un clic.
 3. **Synchroniser**, **Envoyer** et **Recevoir** marchent comme en réseau local, entre cet appareil et le Drive, avec les mêmes états et la même détection des conflits.
 4. Un jeu envoyé par un autre appareil apparaît « Seulement sur Google Drive » : ouvrez-le, ajoutez-le (sur le PC, choisissez son dossier PC), puis synchronisez.
 
 **Deux listes séparées** : le mode Réseau local et le mode Google Drive ont chacun leur liste de jeux et leurs réglages de synchronisation. Ajouter, modifier ou retirer un jeu dans un mode ne change jamais l'autre. Retirer un jeu d'une liste ne supprime aucune sauvegarde.
 
-Sur le Drive, chaque jeu a son dossier : la sauvegarde actuelle et ses anciennes versions, autant que le réglage « Copies de sécurité à garder ». « Supprimer de Google Drive » met le jeu dans la corbeille du Drive (récupérable pendant 30 jours).
+Sur le Drive, chaque jeu a son dossier : la sauvegarde actuelle et ses anciennes versions, autant que le réglage « Copies de sécurité à garder », et son image (`icon.png`). « Supprimer de Google Drive » met le jeu dans la corbeille du Drive (récupérable pendant 30 jours).
+
+**Images des jeux** : l'image d'un jeu sur le PC (choisie dans le mode Réseau local, pour le même emplacement sur la Switch) est envoyée sur le Drive à la vérification ou à la synchronisation suivante, puis s'affiche sur la Switch et sur vos autres PC après leur vérification. Changez-la sur le PC : elle est remplacée partout de la même façon. La Switch garde les images reçues sur la carte SD (64 Ko au plus par jeu), pour les afficher hors ligne.
 
 Les versions publiées contiennent déjà tout ce qu'il faut. Pour compiler MistyFile vous-même avec le mode Google Drive, suivez [docs/GOOGLE_CLOUD.md](docs/GOOGLE_CLOUD.md).
 
@@ -215,6 +217,7 @@ Un autre pare-feu (celui d'un antivirus) peut aussi bloquer : autorisez-y MistyF
 
 - Une sauvegarde de jeu officiel doit déjà exister sur la Switch, et elle ne peut pas être agrandie.
 - Mode Google Drive sur le PC : les jeux officiels se choisissent depuis la Switch, ou se copient depuis la liste du mode Réseau local (le PC ne voit pas les jeux installés sur la Switch).
+- Mode Google Drive : les images des jeux viennent du PC. La Switch n'envoie pas encore les siennes : un jeu qu'aucun PC n'a avec une image reste sans image.
 
 ---
 
@@ -229,7 +232,7 @@ git clone https://github.com/Seraphin91/MistyFile.git
 
 | Dossier | Contenu |
 |---|---|
-| `core/` | Code commun PC et Switch : protocole, chiffrement, SHA-256, règles de sécurité, Google Drive (connexion, fichiers, zip), traductions (`core/lang/`) |
+| `core/` | Code commun PC et Switch : protocole, chiffrement, SHA-256, règles de sécurité, Google Drive (connexion, fichiers, zip), images PNG, QR code, traductions (`core/lang/`) |
 | `ui/`, `remote/` | Écrans communs (Dear ImGui) et logique de l'app Switch, dont son mode Google Drive |
 | `pc/` | App PC (`pc/gui/`, dont le pare-feu Windows), mode Google Drive, HTTPS (WinHTTP), fausse Switch, faux Google, tests automatiques |
 | `switch/` | Partie propre à la console : écran, manette, accès aux sauvegardes |
@@ -295,13 +298,13 @@ Remplacez `tools/logo.png`, lancez `tools/make_icons.ps1` (il refait `switch/ico
 
 1. Mettez le même numéro de version dans `pc/gui/app.hpp` (`kAppVersion`), `pc/gui/mistyfile.rc` (4 endroits), `switch/Makefile` (`APP_VERSION`) et `switch/source/main.cpp` (`kVersion`), et complétez [CHANGELOG.md](CHANGELOG.md). Le script vérifie que tout concorde.
 2. Lancez `powershell -ExecutionPolicy Bypass -File tools\package_release.ps1`. Le script compile les deux apps à neuf, lance les tests et prépare dans `dist/` le zip Windows, le `.nro` et le fichier `SHA256SUMS.txt`. Il s'arrête si `google_client.txt` manque (la release n'aurait pas le mode Google Drive) ou si git ne l'ignore pas.
-3. Envoyez le code sur GitHub et marquez la version (ici 0.6.1) :
+3. Envoyez le code sur GitHub et marquez la version (ici 0.7.0) :
    ```bash
    git add .
-   git commit -m "Version 0.6.1"
+   git commit -m "Version 0.7.0"
    git push
-   git tag v0.6.1
-   git push origin v0.6.1
+   git tag v0.7.0
+   git push origin v0.7.0
    ```
 4. Sur GitHub, **Releases > Draft a new release** : choisissez le tag, collez le texte de `dist/<version>/notes.md`, et joignez le zip, le `.nro` et `SHA256SUMS.txt`.
 

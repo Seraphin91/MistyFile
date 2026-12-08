@@ -126,6 +126,7 @@ bool optionRow(const char* id, const std::string& label, const std::string& sub,
 enum class ButtonStyle { Normal, Primary, Danger };
 bool button(const char* label, ButtonStyle style = ButtonStyle::Normal, float width = 0.0f, bool enabled = true);
 float buttonWidth(const char* label);
+float buttonHeight();
 
 // Titre de section, texte gris, trait.
 void sectionTitle(const std::string& text);
