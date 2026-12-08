@@ -10,10 +10,12 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <fstream>
 #include <functional>
 #include <iostream>
 #include <map>
+#include <set>
 #include <thread>
 
 #include "agent.hpp"
@@ -41,6 +43,10 @@ namespace {
 
 int g_failures = 0;
 fs::path g_out;
+// Textes raccourcis par « … » pendant les tests (langue | texte) : un texte de l'interface ne
+// doit jamais l'être (les noms et chemins longs, si).
+std::set<std::string> g_cut;
+void noteCut(const std::string& text) { g_cut.insert(std::string(i18n::language()) + " | " + text); }
 
 void check(bool ok, const std::string& what) {
     std::cout << (ok ? "  OK     " : "  ECHEC  ") << what << std::endl;
@@ -94,25 +100,33 @@ std::string makeNro(const std::string& jpeg) {
 
 class Canvas {
 public:
-    Canvas(int w, int h, ui::Device device, float fontSize) : w_(w), h_(h), px_(static_cast<size_t>(w) * h) {
+    // fontFile : police seule (une seule, comme la police système de la Switch) ; vide : Segoe UI.
+    // rendererAfterFont : rendu logiciel préparé après l'ajout de la police (ordre suivi un temps
+    // par la console, qui plantait au premier agrandissement de l'image des polices).
+    Canvas(int w, int h, ui::Device device, float fontSize, const char* fontFile = nullptr,
+           bool rendererAfterFont = false)
+        : w_(w), h_(h), px_(static_cast<size_t>(w) * h) {
         ctx_ = ImGui::CreateContext();
+        ImGui::SetCurrentContext(ctx_);  // CreateContext garde l'ancien contexte actif s'il y en a un
         ImGuiIO& io = ImGui::GetIO();
         io.IniFilename = nullptr;
         io.DisplaySize = ImVec2(static_cast<float>(w), static_cast<float>(h));
         io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
         io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
-        soft_.init();
+        if (!rendererAfterFont) soft_.init();
         ImFontConfig cfg;
         cfg.OversampleH = cfg.OversampleV = 1;
         cfg.PixelSnapH = true;
         ImGui::GetStyle().FontSizeBase = fontSize;
-        ImFont* regular = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeui.ttf", fontSize, &cfg);
-        ImFont* bold = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\seguisb.ttf", fontSize, &cfg);
+        ImFont* regular = io.Fonts->AddFontFromFileTTF(fontFile ? fontFile : "C:\\Windows\\Fonts\\segoeui.ttf", fontSize, &cfg);
+        ImFont* bold = fontFile ? regular : io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\seguisb.ttf", fontSize, &cfg);
         if (!regular) regular = io.Fonts->AddFontDefault();
         io.FontDefault = regular;
         ui::setup(device, regular, device == ui::Device::Switch ? regular : bold);
+        if (rendererAfterFont) soft_.init();
     }
     ~Canvas() {
+        ImGui::SetCurrentContext(ctx_);  // une autre toile a pu être créée (et détruite) entre-temps
         soft_.shutdown();
         ImGui::DestroyContext(ctx_);
     }
@@ -296,7 +310,7 @@ void runPc(const fs::path& work) {
     {
         // Accueil (choix du mode) et page d'attente de Google Drive.
         ui::Home home(platform);
-        home.setVersion("0.5.0");
+        home.setVersion("0.5.1");
         home.focus(ui::AppMode::Local);
         ui::AppMode chosen = ui::AppMode::Cloud;
         bool picked = false;
@@ -314,7 +328,7 @@ void runPc(const fs::path& work) {
     }
     {
         ui::Screens screens(controller, platform);
-        screens.setVersion("0.5.0");
+        screens.setVersion("0.5.1");
         bool wentHome = false;
         screens.setHomeHandler([&wentHome] { wentHome = true; });
         auto frames = [&](int n) {
@@ -462,11 +476,15 @@ void runSwitch(const fs::path& work) {
         }
     });
 
-    Canvas canvas(1280, 720, ui::Device::Switch, 21.0f);
+    // MISTYFILE_UITEST_FONT : autre police (plus large, comme celle de la Switch) pour relever
+    // les textes qui seraient raccourcis sur la console. Vide : Segoe UI.
+    const char* switchFont = std::getenv("MISTYFILE_UITEST_FONT");
+    if (switchFont && !*switchFont) switchFont = nullptr;
+    Canvas canvas(1280, 720, ui::Device::Switch, 21.0f, switchFont);
     SimHost host(backend, canvas);
     remote::SwitchAppOptions so;
     so.ports = ports;
-    so.version = "0.5.0";
+    so.version = "0.5.1";
 
     // 1er lancement : aucun PC associé. L'app demande l'adresse IP du PC, le PC affiche un
     // code, on le tape sur la Switch (une faute de frappe d'abord), et c'est connecté.
@@ -564,6 +582,131 @@ void runSwitch(const fs::path& work) {
               "relance : curseur sur la derniere case choisie (Google Drive)");
         host.app = nullptr;
     }
+    // Manette après l'accueil (plantage vu sur la console) : réseau local direct, ou Google Drive
+    // puis retour et réseau local ; ensuite la croix / le stick dans tous les sens, partout.
+    for (int path = 0; path < 2; ++path) {
+        remote::SwitchApp app(host, so);
+        host.app = &app;
+        app.start();
+        auto frame = [&] {
+            app.update();
+            canvas.frame([&] { app.draw(); });
+        };
+        auto frames = [&](int n) {
+            for (int i = 0; i < n; ++i) frame();
+        };
+        auto tap = [&](ImGuiKey key, int n = 1) {
+            for (int i = 0; i < n; ++i) {
+                canvas.press(key);
+                frames(3);
+            }
+        };
+        auto hold = [&](ImGuiKey key, int n) {  // maintenu : répétition
+            ImGui::GetIO().AddKeyEvent(key, true);
+            frames(n);
+            ImGui::GetIO().AddKeyEvent(key, false);
+            frames(2);
+        };
+        auto touch = [&](float x, float y) {
+            ImGuiIO& io = ImGui::GetIO();
+            io.AddMouseSourceEvent(ImGuiMouseSource_TouchScreen);
+            io.AddMousePosEvent(x, y);
+            io.AddMouseButtonEvent(0, true);
+            frames(2);
+            io.AddMouseSourceEvent(ImGuiMouseSource_TouchScreen);
+            io.AddMouseButtonEvent(0, false);
+            frames(2);
+            io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
+            frames(1);
+        };
+        auto otherButtons = [&](bool withTouch) {  // Y (maintenu ou non), X, L, R, ZL, ZR, puis le doigt
+            hold(ImGuiKey_GamepadFaceLeft, 40);
+            ImGui::GetIO().AddKeyEvent(ImGuiKey_GamepadFaceLeft, true);
+            frames(30);
+            tap(ImGuiKey_GamepadR1, 2);
+            tap(ImGuiKey_GamepadL1, 3);
+            tap(ImGuiKey_GamepadDpadDown, 2);
+            ImGui::GetIO().AddKeyEvent(ImGuiKey_GamepadFaceLeft, false);
+            frames(3);
+            tap(ImGuiKey_GamepadFaceLeft, 2);
+            tap(ImGuiKey_GamepadFaceUp, 2);
+            for (ImGuiKey k : {ImGuiKey_GamepadL1, ImGuiKey_GamepadR1, ImGuiKey_GamepadL2, ImGuiKey_GamepadR2}) {
+                tap(k);
+                hold(k, 20);
+            }
+            tap(ImGuiKey_GamepadDpadDown, 3);
+            tap(ImGuiKey_GamepadDpadUp, 2);
+            if (!withTouch) return;
+            touch(150.0f, 180.0f);
+            touch(700.0f, 300.0f);
+            touch(150.0f, 420.0f);
+            touch(700.0f, 500.0f);
+            ui::buttons().back = true;
+            frames(3);
+            if (app.atHome()) {
+                touch(830.0f, 400.0f);  // case Réseau local
+            }
+        };
+        auto wander = [&] {
+            otherButtons(true);
+            tap(ImGuiKey_GamepadDpadDown, 9);
+            tap(ImGuiKey_GamepadDpadUp, 9);
+            hold(ImGuiKey_GamepadDpadDown, 60);
+            hold(ImGuiKey_GamepadDpadUp, 60);
+            tap(ImGuiKey_GamepadDpadRight, 2);
+            tap(ImGuiKey_GamepadFaceDown);
+            tap(ImGuiKey_GamepadDpadDown, 6);
+            tap(ImGuiKey_GamepadDpadRight, 2);
+            tap(ImGuiKey_GamepadDpadLeft, 3);
+            hold(ImGuiKey_GamepadDpadDown, 40);
+            tap(ImGuiKey_GamepadDpadLeft, 2);
+            for (int i = 0; i < 8; ++i) {  // chaque rubrique : A, on bouge dedans, puis retour
+                tap(ImGuiKey_GamepadDpadDown);
+                tap(ImGuiKey_GamepadFaceDown);
+                if (app.atHome()) {  // A sur « Accueil » : on y retourne, puis réseau local
+                    tap(ImGuiKey_GamepadDpadRight);
+                    tap(ImGuiKey_GamepadFaceDown);
+                    continue;
+                }
+                hold(ImGuiKey_GamepadDpadDown, 30);
+                tap(ImGuiKey_GamepadDpadUp, 3);
+                tap(ImGuiKey_GamepadDpadLeft);
+                ui::buttons().back = true;
+                frames(3);
+                ui::buttons().back = true;  // fenêtre ou sous-page éventuelle
+                frames(3);
+                if (app.atHome()) {
+                    tap(ImGuiKey_GamepadDpadRight);
+                    tap(ImGuiKey_GamepadFaceDown);
+                }
+            }
+        };
+        frames(4);
+        otherButtons(false);  // à l'accueil aussi
+        if (!app.atHome()) {
+            ui::buttons().back = true;
+            frames(3);
+        }
+        if (path == 1) {
+            tap(ImGuiKey_GamepadDpadLeft);
+            tap(ImGuiKey_GamepadFaceDown);  // Google Drive
+            otherButtons(false);
+            check(!app.atHome() && !app.localMode(), "manette : page Google Drive ouverte");
+            tap(ImGuiKey_GamepadDpadDown, 3);
+            tap(ImGuiKey_GamepadDpadLeft, 2);
+            ui::buttons().back = true;
+            frames(3);
+        }
+        tap(ImGuiKey_GamepadDpadRight);
+        tap(ImGuiKey_GamepadFaceDown);  // Réseau local
+        check(app.localMode(), std::string("manette : reseau local ") + (path ? "apres Google Drive" : "direct"));
+        wander();  // pendant la connexion
+        waitFor(frame, [&] { return app.connected() && app.model().online(); }, 10000);
+        wander();  // connecté
+        check(true, std::string("manette partout sans plantage, ") + (path ? "apres Google Drive" : "reseau local direct"));
+        host.app = nullptr;
+    }
+
     so.home = false;  // suite des tests : directement le mode local
 
     // Relance : connexion directe au PC associé (dernière IP), sans rien demander.
@@ -717,6 +860,22 @@ void runSwitch(const fs::path& work) {
             ui::buttons().back = true;
             frames(4);
             check(shown && !app.screens().dialogOpen() && !yes, "B sur une fenetre de confirmation : annule");
+        }
+        // Tour en français (textes plus longs) : chaque rubrique, puis la page de chaque jeu
+        // jusqu'en bas. Les textes raccourcis par « … » sont relevés (voir g_cut).
+        for (const char* page : {"all", "add", "x:connect", "x:log", "settings", "home"}) {
+            app.screens().select(page, false);
+            frames(4);
+        }
+        for (const auto& g : app.model().games()) {
+            app.screens().select("game:" + g.id, true);
+            frames(4);
+            for (int i = 0; i < 25; ++i) {
+                canvas.press(ImGuiKey_GamepadDpadDown);
+                frames(2);
+            }
+            ui::buttons().back = true;
+            frames(3);
         }
         pickLanguage(ImGuiKey_GamepadDpadUp);  // Français -> English
         check(std::string(i18n::language()) == "en" && app.model().settings().language == "en" &&
@@ -1020,6 +1179,138 @@ void runSwitch(const fs::path& work) {
         check(app.screens().depth() == 0 && ui::lastFocusZone() == 2, "hors ligne : B revient a la liste des jeux");
         host.app = nullptr;
     }
+
+    // Plantage vu sur la console : comme au lancement de l'app, ImGui repart de zéro (image des
+    // polices vide). 1) Google Drive, retour, réseau local, curseur descendu d'un cran dans la
+    // liste de gauche. 2) Réseau local, curseur descendu, retour à l'accueil, Google Drive.
+    // Plusieurs polices : l'image des polices se remplit à des moments différents.
+    //
+    // Cause trouvée (crash.txt de la console : « src_tex->Format == dst_tex->Format ») : la
+    // console ajoutait sa police avant de préparer le rendu ; la 1re image des polices était en
+    // couleur, les suivantes en Alpha8, et ImGui s'arrêtait en recopiant l'une dans l'autre au
+    // premier agrandissement (Drive + « Ajouter un jeu » le remplissent avec la police Nintendo).
+    // Ici : on force l'agrandissement, dans les deux ordres ; le format ne doit pas changer.
+    for (const bool fontFirst : {true, false}) {
+        Canvas fresh(1280, 720, ui::Device::Switch, 21.0f, nullptr, fontFirst);
+        ImFontAtlas* atlas = ImGui::GetIO().Fonts;
+        const ImTextureFormat before = atlas->TexData ? atlas->TexData->Format : ImTextureFormat_Alpha8;
+        const int firstId = atlas->TexNextUniqueID;
+        for (int f = 0; f < 8 && atlas->TexNextUniqueID == firstId; ++f) {
+            fresh.frame([&] {
+                ImGui::Begin("##grow");
+                for (int s = 12; s <= 90; s += 2) {
+                    ImGui::PushFont(nullptr, static_cast<float>(s + f));
+                    ImGui::TextUnformatted("MistyFile Bientôt disponible Ajouter un jeu 0123456789");
+                    ImGui::PopFont();
+                }
+                ImGui::End();
+            });
+        }
+        fresh.frame([] {});
+        auto name = [](ImTextureFormat f) { return std::string(f == ImTextureFormat_Alpha8 ? "Alpha8" : "RGBA32"); };
+        check(atlas->TexNextUniqueID > firstId && atlas->TexData && atlas->TexData->Format == before &&
+                  (fontFirst || before == ImTextureFormat_Alpha8),
+              std::string("image des polices agrandie sans changer de format (") +
+                  (fontFirst ? "police avant le rendu, ancien ordre de la console" : "rendu avant la police") + ", " +
+                  std::to_string(atlas->TexNextUniqueID - firstId) + " agrandissement(s), " +
+                  name(before) + " -> " +
+                  (atlas->TexData ? name(atlas->TexData->Format) : std::string("?")) + ")");
+    }
+    const char* const kFonts[] = {nullptr, "C:\\Windows\\Fonts\\arial.ttf", "C:\\Windows\\Fonts\\YuGothR.ttc"};
+    for (int run = 0; run < 4 * static_cast<int>(std::size(kFonts)); ++run) {
+        const int path = run % 2;
+        const char* font = kFonts[run / 4];
+        const bool fontFirst = (run / 2) % 2 == 1;  // ancien ordre de la console : police puis rendu
+        if (font && !fs::exists(font)) continue;
+        Canvas fresh(1280, 720, ui::Device::Switch, 21.0f, font, fontFirst);
+        SimHost h(backend, fresh);
+        h.files = host.files;  // PC associé, derniers jeux connus
+        h.files["settings.txt"] = "mode=local\n";
+        remote::SwitchAppOptions o = so;
+        o.home = true;
+        remote::SwitchApp app(h, o);
+        h.app = &app;
+        app.start();
+        auto frames = [&](int n) {
+            for (int i = 0; i < n; ++i) {
+                app.update();
+                fresh.frame([&] { app.draw(); });
+            }
+        };
+        auto tap = [&](ImGuiKey key, int n = 1) {
+            for (int i = 0; i < n; ++i) {
+                fresh.press(key);
+                frames(4);
+            }
+        };
+        auto back = [&] {
+            ui::buttons().back = true;
+            frames(4);
+        };
+        const char* name = path == 0 ? "Drive puis local" : "local puis Drive";
+        frames(4);
+        if (path == 0) {
+            tap(ImGuiKey_GamepadDpadLeft);
+            tap(ImGuiKey_GamepadFaceDown);  // Google Drive
+            check(!app.atHome() && !app.localMode(), std::string("demarrage neuf, ") + name + " : page Google Drive");
+            back();
+            check(app.atHome(), std::string("demarrage neuf, ") + name + " : retour a l'accueil");
+            tap(ImGuiKey_GamepadDpadRight);
+            tap(ImGuiKey_GamepadFaceDown);  // Réseau local
+            check(app.localMode(), std::string("demarrage neuf, ") + name + " : reseau local");
+            frames(6);
+            tap(ImGuiKey_GamepadDpadDown);
+            frames(20);
+            tap(ImGuiKey_GamepadDpadDown, 3);
+            tap(ImGuiKey_GamepadDpadUp, 4);
+        } else {
+            tap(ImGuiKey_GamepadFaceDown);  // Réseau local (curseur dessus)
+            check(app.localMode(), std::string("demarrage neuf, ") + name + " : reseau local");
+            frames(6);
+            tap(ImGuiKey_GamepadDpadDown);
+            frames(20);
+            for (int i = 0; i < 4 && !app.atHome(); ++i) back();
+            check(app.atHome(), std::string("demarrage neuf, ") + name + " : retour a l'accueil");
+            tap(ImGuiKey_GamepadDpadLeft);
+            tap(ImGuiKey_GamepadFaceDown);  // Google Drive
+            check(!app.atHome() && !app.localMode(), std::string("demarrage neuf, ") + name + " : page Google Drive");
+            frames(20);
+        }
+        check(true, std::string("demarrage neuf, ") + name + " : pas de plantage (police " +
+                        (font ? fs::path(font).filename().string() : std::string("segoeui.ttf")) + ", " +
+                        std::to_string(ImGui::GetIO().Fonts->TexNextUniqueID - 1) + " image(s) de police" +
+                        (fontFirst ? ", police avant le rendu)" : ")"));
+        h.app = nullptr;
+    }
+
+    // Accueil et page Google Drive en français : aucun texte de l'interface raccourci.
+    {
+        Canvas fresh(1280, 720, ui::Device::Switch, 21.0f, switchFont);
+        SimHost h(backend, fresh);
+        h.files = host.files;
+        h.files["settings.txt"] = "lang=fr\nmode=local\n";
+        remote::SwitchAppOptions o = so;
+        o.home = true;
+        o.autoConnect = false;
+        remote::SwitchApp app(h, o);
+        h.app = &app;
+        app.start();
+        auto frames = [&](int n) {
+            for (int i = 0; i < n; ++i) {
+                app.update();
+                fresh.frame([&] { app.draw(); });
+            }
+        };
+        frames(4);
+        fresh.save("switch_accueil_fr");
+        app.chooseMode(ui::AppMode::Cloud);
+        frames(4);
+        fresh.save("switch_drive_bientot_fr");
+        check(std::string(i18n::language()) == "fr" && !app.atHome() && !app.localMode(),
+              "accueil et page Google Drive en francais");
+        h.app = nullptr;
+        i18n::setLanguage("en");
+    }
 }
 
 }  // namespace
@@ -1037,8 +1328,13 @@ int main(int argc, char** argv) {
     fs::create_directories(g_out);
     std::string err;
     net::init(err);
+    ui::setEllipsizeHook(noteCut);
     runPc(g_out / "work");
     runSwitch(g_out / "work");
+    ui::setEllipsizeHook(nullptr);
+    std::cout << std::endl;
+    for (const auto& t : g_cut) std::cout << "  raccourci : " << t << std::endl;
+    check(g_cut.empty(), "aucun texte de l'interface raccourci par « … » (" + std::to_string(g_cut.size()) + ")");
     net::cleanup();
     std::cout << std::endl << (g_failures == 0 ? "TOUT EST OK" : std::to_string(g_failures) + " ECHEC(S)") << std::endl;
     return g_failures == 0 ? 0 : 1;

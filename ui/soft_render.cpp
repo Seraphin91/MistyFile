@@ -445,7 +445,11 @@ void SoftRenderer::init() {
     ImGuiIO& io = ImGui::GetIO();
     io.BackendRendererName = "sb_soft";
     io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
-    io.Fonts->TexDesiredFormat = ImTextureFormat_Alpha8;
+    // Image des polices en Alpha8 (4 fois moins de mémoire). Si une police a déjà été ajoutée,
+    // son image existe déjà : on garde son format. Sinon ImGui s'arrête au premier agrandissement,
+    // en recopiant l'ancienne image dans la nouvelle (formats différents) : plantage vu sur la Switch.
+    ImFontAtlas* atlas = io.Fonts;
+    atlas->TexDesiredFormat = atlas->TexData ? atlas->TexData->Format : ImTextureFormat_Alpha8;
 }
 
 void SoftRenderer::shutdown() {

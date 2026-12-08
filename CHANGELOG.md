@@ -2,7 +2,7 @@
 
 Les numéros suivent le [versionnage sémantique](https://semver.org/lang/fr/). Le PC et la Switch doivent toujours avoir la même version.
 
-## [En cours] - version 0.6.0
+## [0.5.1] - 2026-12-08
 
 ### Fonctionnalités
 - Écran d'accueil au lancement, sur le PC et sur la Switch : choix entre **Google Drive** et **Réseau local**. Le curseur part de la dernière case choisie.
@@ -10,6 +10,11 @@ Les numéros suivent le [versionnage sémantique](https://semver.org/lang/fr/). 
 - Entrée **Accueil** dans la liste de gauche pour changer de mode. Sur la Switch, **B** depuis la liste y revient aussi, et la connexion au PC est fermée. Une copie en cours demande confirmation, comme pour Quitter.
 - La Switch ne se connecte au PC qu'en mode Réseau local. Sur le PC, le serveur pour la Switch reste actif même pendant l'accueil : une demande d'association ouvre le mode local.
 - Copies de sécurité réglables **par jeu** (page du jeu, « Copies de sécurité à garder ») : aucune, 1, 3, 5, 10, 20 ou 50, ou « Par défaut » (le réglage général). Le nombre vaut sur le PC et sur la Switch. Quand il est atteint, la plus ancienne copie est remplacée.
+
+### Corrections
+- Switch : l'app plantait quand l'image des lettres affichées devait s'agrandir (par exemple après la page Google Drive puis « Ajouter un jeu »). La police était chargée avant le rendu, dans un autre format que celui des images suivantes.
+- Switch : en cas de plantage, l'app note où dans `config/MistyFile/crash.txt` sur la carte SD, pour pouvoir corriger.
+- Les textes trop longs ne sont plus coupés par « … » : ils passent à la ligne, et la ligne s'agrandit (liste des jeux, page d'un jeu, paramètres, cases de l'accueil). Dans la liste des jeux, « synchronisé le … » passe sous l'état s'il ne tient pas à côté.
 
 ## [0.5.0] - 2026-12-07
 

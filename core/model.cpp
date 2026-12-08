@@ -1,6 +1,7 @@
 #include "model.hpp"
 
 #include <algorithm>
+#include <climits>
 #include <cstdio>
 #include <cstdlib>
 
@@ -10,7 +11,11 @@ namespace {
 std::string b(bool v) { return v ? "1" : "0"; }
 bool isTrue(const std::string& s) { return s == "1"; }
 uint64_t u64(const std::string& s) { return std::strtoull(s.c_str(), nullptr, 10); }
-int i32(const std::string& s) { return std::atoi(s.c_str()); }
+// Borné aux int : un nombre trop grand ne donne pas n'importe quoi (comme avec atoi).
+int i32(const std::string& s) {
+    const long long v = std::strtoll(s.c_str(), nullptr, 10);
+    return static_cast<int>(std::clamp<long long>(v, INT_MIN, INT_MAX));
+}
 
 constexpr size_t kGameFields = 30;
 constexpr size_t kStatusFields = 11;
@@ -102,8 +107,8 @@ bool fromRow(const proto::Row& r, GameInfo& g) {
     g.iconVersion = static_cast<uint32_t>(u64(r[26]));
     g.iconSource = r[27];
     g.lastFrom = r[28];
-    // Absent avant la 0.6 (et dans les états gardés hors ligne) : réglage général.
-    if (r.size() > 30 && !r[30].empty()) g.backupsKeep = std::max(-1, i32(r[30]));
+    // Absent avant la 0.5.1 (et dans les états gardés hors ligne) : réglage général.
+    if (r.size() > 30 && !r[30].empty()) g.backupsKeep = std::clamp(i32(r[30]), -1, 100);
     return true;
 }
 

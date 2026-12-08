@@ -728,7 +728,54 @@ void Screens::sidebarFocus(const std::string& key, const ItemResult& r) {
 }
 
 ItemResult Screens::gameRow(const GameInfo& g, bool selected, bool wide) {
-    const float h = em(sw() ? (wide ? 3.9f : 3.6f) : (wide ? 3.5f : 3.2f));
+    const float baseH = em(sw() ? (wide ? 3.9f : 3.6f) : (wide ? 3.5f : 3.2f));
+    const float pad = em(0.45f);
+    const float icon = baseH - pad * 2.0f;
+    const float lineH = ImGui::GetFontSize();
+    const float small = 0.86f;
+    const float smallSize = std::round(lineH * small);
+    const float subStep = std::round(smallSize * 1.12f);
+    const bool online = model_.online();
+    const std::string status = verdictText(g, online, !wide);
+    const ImU32 color = verdictColor(g, online);
+
+    // Liste complète : colonne "Dernière version" à droite.
+    const std::string latestKey = wide ? latestSide(g) : "";
+    const std::string latest = latestKey == "both" ? std::string(tr("Both")) : latestKey;
+    const char* latestLabel = tr("Latest version");
+    float latestLabelW = 0.0f, latestW = 0.0f, colW = 0.0f;
+    if (!latest.empty()) {
+        latestLabelW = ImGui::GetFont()->CalcTextSizeA(smallSize, FLT_MAX, 0.0f, latestLabel).x;
+        latestW = ImGui::CalcTextSize(latest.c_str()).x;
+        colW = std::max(latestLabelW, latestW);
+    }
+
+    // Textes passés à la ligne avant de placer la ligne, dont la hauteur en dépend.
+    const float rowX = ImGui::GetCursorScreenPos().x;
+    const float rowW = std::max(1.0f, ImGui::GetContentRegionAvail().x);
+    const float x = rowX + em(0.6f) + icon + em(0.75f);
+    const float right = latest.empty() ? rowX + rowW - em(0.6f) : rowX + rowW - em(0.9f) - colW - em(1.0f);
+    const float width = std::max(em(2.0f), right - x);
+    const float subW = width - em(0.8f);
+    const std::vector<std::string> nameLines = wrapText(g.name, width, nullptr, 0.0f, 3);
+    std::vector<std::string> subLines;
+    const std::string synced =
+        wide && !g.lastSync.empty() && g.pending == 0 ? trf("synced {0}", i18n::date(g.lastSync)) : std::string();
+    const std::string together = synced.empty() ? status : status + "  ·  " + synced;
+    if (ImGui::GetFont()->CalcTextSizeA(smallSize, FLT_MAX, 0.0f, together.c_str()).x <= subW) {
+        subLines.push_back(together);
+    } else {
+        // L'état, puis la date de synchro sur sa propre ligne.
+        subLines = wrapText(status, subW, nullptr, smallSize);
+        if (!synced.empty()) {
+            for (std::string& l : wrapText(synced, subW, nullptr, smallSize)) subLines.push_back(std::move(l));
+        }
+    }
+    const float nameH = lineH * static_cast<float>(nameLines.size());
+    const float gapH = lineH * 0.17f;
+    const float blockH = nameH + gapH + subStep * static_cast<float>(subLines.size() - 1) + smallSize;
+    const float h = std::max(baseH, blockH + em(1.5f));
+
     ImGui::PushID(g.id.c_str());
     const ItemResult r = item("##game", 0.0f, h);
     ImGui::PopID();
@@ -745,51 +792,40 @@ ItemResult Screens::gameRow(const GameInfo& g, bool selected, bool wide) {
         dl->AddRectFilled(ImVec2(r.min.x + em(0.15f), r.min.y + em(0.55f)), ImVec2(r.min.x + em(0.35f), r.max.y - em(0.55f)),
                           col::kTeal, 2.0f);
     }
-    const float pad = em(0.45f);
-    const float icon = h - pad * 2.0f;
-    const float ix = r.min.x + em(0.6f);
-    gameIcon(g, ImVec2(ix, r.min.y + pad), icon);
-
-    const float x = ix + icon + em(0.75f);
-    const float lineH = ImGui::GetFontSize();
     const float midY = (r.min.y + r.max.y) * 0.5f;
-    const bool online = model_.online();
-    const std::string status = verdictText(g, online, !wide);
-    const ImU32 color = verdictColor(g, online);
-    const float small = 0.86f;
-    const float smallSize = std::round(lineH * small);
+    gameIcon(g, ImVec2(r.min.x + em(0.6f), std::floor(midY - icon * 0.5f)), icon);
 
-    // Liste complète : colonne "Dernière version" à droite.
-    float right = r.max.x - em(0.6f);
-    const std::string latestKey = wide ? latestSide(g) : "";
-    const std::string latest = latestKey == "both" ? std::string(tr("Both")) : latestKey;
     if (!latest.empty()) {
-        const char* label = tr("Latest version");
-        const float lw = ImGui::GetFont()->CalcTextSizeA(smallSize, FLT_MAX, 0.0f, label).x;
-        const float vw = ImGui::CalcTextSize(latest.c_str()).x;
-        const float colW = std::max(lw, vw);
-        const float cx = r.max.x - em(0.9f) - colW;
-        dl->AddText(ImGui::GetFont(), smallSize, ImVec2(r.max.x - em(0.9f) - lw, std::floor(midY - lineH * 1.0f)),
-                    col::kTextDim, label);
-        dl->AddText(ImVec2(r.max.x - em(0.9f) - vw, std::floor(midY + lineH * 0.05f)),
+        dl->AddText(ImGui::GetFont(), smallSize, ImVec2(r.max.x - em(0.9f) - latestLabelW, std::floor(midY - lineH * 1.0f)),
+                    col::kTextDim, latestLabel);
+        dl->AddText(ImVec2(r.max.x - em(0.9f) - latestW, std::floor(midY + lineH * 0.05f)),
                     latestKey == "both" ? col::kOrange : col::kText, latest.c_str());
-        right = cx - em(1.0f);
     }
-    const float width = right - x;
 
-    dl->AddText(ImVec2(x, std::floor(midY - lineH * 1.05f)), selected ? col::kTeal : col::kText,
-                ellipsize(g.name, width).c_str());
-    const float sy = std::floor(midY + lineH * 0.12f);
-    dot(dl, ImVec2(x + em(0.3f), sy + lineH * small * 0.55f), em(0.24f), color);
-    std::string sub = status;
-    if (wide && !g.lastSync.empty() && g.pending == 0) sub += "  ·  " + trf("synced {0}", i18n::date(g.lastSync));
-    dl->AddText(ImGui::GetFont(), smallSize, ImVec2(x + em(0.8f), sy), wide ? col::kTextDim : color,
-                ellipsize(sub, width - em(0.8f), ImGui::GetFont(), smallSize).c_str());
+    // Nom puis état, centrés ensemble sur la ligne.
+    float y = midY - blockH * 0.5f - lineH * 0.035f;
+    for (const std::string& l : nameLines) {
+        dl->AddText(ImVec2(x, std::floor(y)), selected ? col::kTeal : col::kText, l.c_str());
+        y += lineH;
+    }
+    y = std::floor(y + gapH);
+    dot(dl, ImVec2(x + em(0.3f), y + lineH * small * 0.55f), em(0.24f), color);
+    for (const std::string& l : subLines) {
+        dl->AddText(ImGui::GetFont(), smallSize, ImVec2(x + em(0.8f), y), wide ? col::kTextDim : color, l.c_str());
+        y += subStep;
+    }
     return r;
 }
 
 ItemResult Screens::specialRow(const char* id, const std::string& label, Glyph glyph, bool selected) {
-    const float h = em(sw() ? 2.7f : 2.4f);
+    // Même colonne que les images des jeux, pour aligner les textes.
+    const float gameH = em(sw() ? 3.6f : 3.2f);
+    const float icon = gameH - em(0.9f);
+    const float textX = em(0.6f) + icon + em(0.75f);  // depuis le bord gauche de la ligne
+    const float lineH = ImGui::GetFontSize();
+    const std::vector<std::string> lines =
+        wrapText(label, std::max(1.0f, ImGui::GetContentRegionAvail().x) - textX - em(0.6f));
+    const float h = em(sw() ? 2.7f : 2.4f) + lineH * static_cast<float>(lines.size() - 1);
     const ItemResult r = item(id, 0.0f, h);
     ImDrawList* dl = ImGui::GetWindowDrawList();
     if (r.focused) {
@@ -802,16 +838,15 @@ ItemResult Screens::specialRow(const char* id, const std::string& label, Glyph g
     } else if (r.hovered) {
         dl->AddRectFilled(r.min, r.max, col::kHover, 4.0f);
     }
-    // Même colonne que les images des jeux, pour aligner les textes.
-    const float gameH = em(sw() ? 3.6f : 3.2f);
-    const float icon = gameH - em(0.9f);
     const float ix = r.min.x + em(0.6f);
     const float midY = (r.min.y + r.max.y) * 0.5f;
     const ImU32 color = selected ? col::kTeal : col::kText;
     drawGlyph(dl, glyph, ImVec2(ix + icon * 0.5f, midY), em(1.25f), color);
-    const float x = ix + icon + em(0.75f);
-    dl->AddText(ImVec2(x, std::floor(midY - ImGui::GetFontSize() * 0.5f)), color,
-                ellipsize(label, r.max.x - x - em(0.6f)).c_str());
+    float y = midY - lineH * static_cast<float>(lines.size()) * 0.5f;
+    for (const std::string& l : lines) {
+        dl->AddText(ImVec2(r.min.x + textX, std::floor(y)), color, l.c_str());
+        y += lineH;
+    }
     return r;
 }
 
@@ -1076,14 +1111,13 @@ void Screens::pageGame(const GameInfo& g) {
 
     const float textX = top.x + iconSize + em(1.1f);
     ImGui::SetCursorScreenPos(ImVec2(textX, top.y + em(0.15f)));
-    const float textW = ImGui::GetContentRegionAvail().x;
     ImGui::BeginGroup();
     ImGui::PushFont(boldFont(), ImGui::GetStyle().FontSizeBase * 1.45f);
-    ImGui::TextUnformatted(ellipsize(g.name, textW).c_str());
+    textColored(col::kText, g.name);
     ImGui::PopFont();
     std::string type = g.official ? tr("Official game") : "Homebrew";
     if (g.official && !g.userName.empty()) type += " · " + trf("user {0}", g.userName);
-    textDim(type, false);
+    textDim(type);
     {
         ImDrawList* dl = ImGui::GetWindowDrawList();
         const ImVec2 p = ImGui::GetCursorScreenPos();
@@ -1091,7 +1125,7 @@ void Screens::pageGame(const GameInfo& g) {
         const ImU32 color = verdictColor(g, online);
         dot(dl, ImVec2(p.x + em(0.32f), p.y + lineH * 0.55f), em(0.3f), color);
         ImGui::SetCursorScreenPos(ImVec2(p.x + em(0.95f), p.y));
-        textColored(color, verdictText(g, online, false), false);
+        textColored(color, verdictText(g, online, false));
     }
     ImGui::EndGroup();
     ImGui::SetCursorScreenPos(ImVec2(top.x, std::max(top.y + iconSize, ImGui::GetItemRectMax().y) + em(0.8f)));

@@ -5,6 +5,7 @@
 // d'un cadre cyan animé, valeurs en turquoise.
 
 #include <string>
+#include <vector>
 
 #include "imgui.h"
 
@@ -154,5 +155,12 @@ void dot(ImDrawList* dl, const ImVec2& center, float radius, ImU32 color);
 
 // Raccourcit le texte avec "…" pour tenir dans width.
 std::string ellipsize(const std::string& text, float width, ImFont* font = nullptr, float size = 0.0f);
+// Coupe le texte en lignes de largeur width au plus : aux espaces (jamais devant « : ; ! ? » · »,
+// ni après « « ») et aux "\n". Un mot trop long est coupé entre deux lettres. Au-delà de maxLines
+// (0 : sans limite), la dernière ligne est raccourcie avec "…".
+std::vector<std::string> wrapText(const std::string& text, float width, ImFont* font = nullptr, float size = 0.0f,
+                                  int maxLines = 0);
+// Tests : appelé avec chaque texte raccourci (nullptr : rien).
+void setEllipsizeHook(void (*hook)(const std::string& text));
 
 }  // namespace sb::ui

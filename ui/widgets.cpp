@@ -24,6 +24,7 @@ int g_focusZone = 0;
 int g_lastFocusZone = 0;
 ImGuiID g_focusId = 0;
 int g_focusIdFrame = 0;
+void (*g_ellipsizeHook)(const std::string&) = nullptr;  // tests : textes raccourcis
 
 ImU32 withAlpha(ImU32 c, float alpha) {
     const ImU32 a = static_cast<ImU32>(((c >> IM_COL32_A_SHIFT) & 0xFF) * alpha);
@@ -48,6 +49,72 @@ void textCenteredIn(ImDrawList* dl, ImFont* font, float size, const ImVec2& min,
 }
 
 float rowHeight() { return em(isSwitch() ? 2.85f : 2.45f); }
+
+float textWidth(const std::string& text) {
+    return ImGui::GetFont()->CalcTextSizeA(std::round(ImGui::GetFontSize()), FLT_MAX, 0.0f, text.c_str(),
+                                           text.c_str() + text.size()).x;
+}
+
+float linesWidth(const std::vector<std::string>& lines) {
+    float w = 0.0f;
+    for (const std::string& l : lines) w = std::max(w, textWidth(l));
+    return w;
+}
+
+// Lignes l'une sous l'autre, centrées verticalement sur midY ; alignées à gauche sur x (à droite
+// sur x si right).
+void drawLines(ImDrawList* dl, const std::vector<std::string>& lines, float x, float midY, ImU32 color,
+               bool right = false) {
+    const float lineH = ImGui::GetFontSize();
+    float y = midY - lineH * static_cast<float>(lines.size()) * 0.5f;
+    for (const std::string& l : lines) {
+        const float lx = right ? x - textWidth(l) : x;
+        dl->AddText(ImVec2(std::floor(lx), std::floor(y)), color, l.c_str(), l.c_str() + l.size());
+        y += lineH;
+    }
+}
+
+// Libellé à gauche, valeur à droite. S'ils ne tiennent pas côte à côte, chacun passe à la ligne
+// dans sa colonne ; le libellé garde au moins labelShare de la largeur.
+struct PairLines {
+    std::vector<std::string> label, value;
+    float rows() const { return static_cast<float>(std::max<size_t>(1, std::max(label.size(), value.size()))); }
+};
+
+PairLines pairLines(const std::string& label, const std::string& value, float width, float gap, float labelShare) {
+    PairLines p;
+    if (value.empty()) {
+        p.label = wrapText(label, width);
+        return p;
+    }
+    const float vw = textWidth(value);
+    if (textWidth(label) + gap + vw <= width) {
+        p.label.push_back(label);
+        p.value.push_back(value);
+        return p;
+    }
+    p.label = wrapText(label, std::max(width * labelShare, width - vw - gap));
+    p.value = wrapText(value, width - linesWidth(p.label) - gap);
+    return p;
+}
+
+// Ligne à libellé et description (listRowSub, optionRow) : hauteur pour deux lignes, plus une
+// ligne par ligne de texte en plus.
+float subRowHeight(size_t textLines) {
+    const float lineH = ImGui::GetFontSize();
+    return lineH * 2.2f + em(isSwitch() ? 1.1f : 0.9f) + lineH * static_cast<float>(std::max<size_t>(textLines, 2) - 2);
+}
+
+// Libellé puis description, centrés ensemble sur midY.
+void drawLabelSub(ImDrawList* dl, const std::vector<std::string>& label, const std::vector<std::string>& sub, float x,
+                  float midY, ImU32 labelColor, ImU32 subColor) {
+    const float lineH = ImGui::GetFontSize();
+    const float gap = lineH * 0.16f;
+    const float labelH = lineH * static_cast<float>(label.size());
+    const float top = midY - (labelH + gap + lineH * static_cast<float>(sub.size())) * 0.5f;
+    drawLines(dl, label, x, top + labelH * 0.5f, labelColor);
+    drawLines(dl, sub, x, top + labelH + gap + lineH * static_cast<float>(sub.size()) * 0.5f, subColor);
+}
 
 }  // namespace
 
@@ -247,9 +314,12 @@ void drawHighlight(const ImVec2& min, const ImVec2& max, float rounding) {
 
 bool listRow(const char* id, const std::string& label, const std::string& value, ImU32 valueColor, bool enabled,
              ImU32 labelColor) {
-    const ItemResult r = item(id, 0.0f, rowHeight(), enabled);
-    ImDrawList* dl = ImGui::GetWindowDrawList();
     const float pad = em(0.9f);
+    const float width = std::max(1.0f, ImGui::GetContentRegionAvail().x) - pad * 2.0f;
+    const PairLines lines = pairLines(label, value, width, pad, 0.45f);
+    const float lineH = ImGui::GetFontSize();
+    const ItemResult r = item(id, 0.0f, rowHeight() + lineH * (lines.rows() - 1.0f), enabled);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
     const float alpha = enabled ? 1.0f : 0.4f;
     if (r.focused) {
         dl->AddRectFilled(r.min, r.max, col::kHighlightBg, 4.0f);
@@ -258,47 +328,41 @@ bool listRow(const char* id, const std::string& label, const std::string& value,
         if (r.hovered && enabled) dl->AddRectFilled(r.min, r.max, col::kHover, 4.0f);
         dl->AddLine(ImVec2(r.min.x + pad * 0.4f, r.max.y - 0.5f), ImVec2(r.max.x - pad * 0.4f, r.max.y - 0.5f), col::kLine);
     }
-    const float width = r.max.x - r.min.x - pad * 2.0f;
-    const float textY = std::floor((r.min.y + r.max.y - ImGui::GetFontSize()) * 0.5f);
-    const ImVec2 valueSize = ImGui::CalcTextSize(value.c_str());
-    const float labelMax = value.empty() ? width : std::max(width * 0.45f, width - valueSize.x - pad);
-    const std::string shownLabel = ellipsize(label, labelMax);
-    const float labelW = ImGui::CalcTextSize(shownLabel.c_str()).x;
-    dl->AddText(ImVec2(r.min.x + pad, textY), withAlpha(labelColor, alpha), shownLabel.c_str());
-    if (!value.empty()) {
-        const std::string shownValue = ellipsize(value, width - labelW - pad);
-        const float vw = ImGui::CalcTextSize(shownValue.c_str()).x;
-        dl->AddText(ImVec2(r.max.x - pad - vw, textY), withAlpha(valueColor, alpha), shownValue.c_str());
-    }
+    const float midY = (r.min.y + r.max.y) * 0.5f;
+    drawLines(dl, lines.label, r.min.x + pad, midY, withAlpha(labelColor, alpha));
+    drawLines(dl, lines.value, r.max.x - pad, midY, withAlpha(valueColor, alpha), true);
     return r.pressed;
 }
 
 void infoRow(const std::string& label, const std::string& value, ImU32 valueColor) {
-    const float h = rowHeight();
     const ImVec2 p = ImGui::GetCursorScreenPos();
     const float w = std::max(1.0f, ImGui::GetContentRegionAvail().x);
+    const float pad = em(0.9f);
+    const PairLines lines = pairLines(label, value, w - pad * 2.0f, pad, 0.5f);
+    const float h = rowHeight() + ImGui::GetFontSize() * (lines.rows() - 1.0f);
     ImGui::Dummy(ImVec2(w, h));
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    const float pad = em(0.9f);
     dl->AddLine(ImVec2(p.x + pad * 0.4f, p.y + h - 0.5f), ImVec2(p.x + w - pad * 0.4f, p.y + h - 0.5f), col::kLine);
-    const float textY = std::floor(p.y + (h - ImGui::GetFontSize()) * 0.5f);
-    const float inner = w - pad * 2.0f;
-    const std::string shownLabel = ellipsize(label, inner * 0.5f);
-    const float labelW = ImGui::CalcTextSize(shownLabel.c_str()).x;
-    dl->AddText(ImVec2(p.x + pad, textY), col::kTextDim, shownLabel.c_str());
-    if (!value.empty()) {
-        const std::string shownValue = ellipsize(value, inner - labelW - pad);
-        const float vw = ImGui::CalcTextSize(shownValue.c_str()).x;
-        dl->AddText(ImVec2(p.x + w - pad - vw, textY), valueColor, shownValue.c_str());
-    }
+    const float midY = p.y + h * 0.5f;
+    drawLines(dl, lines.label, p.x + pad, midY, col::kTextDim);
+    drawLines(dl, lines.value, p.x + w - pad, midY, valueColor, true);
 }
 
 bool listRowSub(const char* id, const std::string& label, const std::string& sub, const std::string& value,
                 ImU32 valueColor, bool enabled) {
-    const float lineH = ImGui::GetFontSize();
-    const ItemResult r = item(id, 0.0f, lineH * 2.2f + em(isSwitch() ? 1.1f : 0.9f), enabled);
-    ImDrawList* dl = ImGui::GetWindowDrawList();
     const float pad = em(0.9f);
+    const float width = std::max(1.0f, ImGui::GetContentRegionAvail().x) - pad * 2.0f;
+    std::vector<std::string> valueLines;
+    float valueW = 0.0f;
+    if (!value.empty()) {
+        valueLines = wrapText(value, width * 0.5f);
+        valueW = linesWidth(valueLines) + pad;
+    }
+    const std::vector<std::string> labelLines = wrapText(label, width - valueW);
+    const std::vector<std::string> subLines = wrapText(sub, width - valueW);
+    const ItemResult r =
+        item(id, 0.0f, subRowHeight(std::max(labelLines.size() + subLines.size(), valueLines.size())), enabled);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
     const float alpha = enabled ? 1.0f : 0.4f;
     if (r.focused) {
         dl->AddRectFilled(r.min, r.max, col::kHighlightBg, 4.0f);
@@ -307,27 +371,24 @@ bool listRowSub(const char* id, const std::string& label, const std::string& sub
         if (r.hovered && enabled) dl->AddRectFilled(r.min, r.max, col::kHover, 4.0f);
         dl->AddLine(ImVec2(r.min.x + pad * 0.4f, r.max.y - 0.5f), ImVec2(r.max.x - pad * 0.4f, r.max.y - 0.5f), col::kLine);
     }
-    const float width = r.max.x - r.min.x - pad * 2.0f;
     const float midY = (r.min.y + r.max.y) * 0.5f;
-    float valueW = 0.0f;
-    if (!value.empty()) {
-        const std::string shownValue = ellipsize(value, width * 0.5f);
-        valueW = ImGui::CalcTextSize(shownValue.c_str()).x + pad;
-        dl->AddText(ImVec2(r.max.x - pad - valueW + pad, std::floor(midY - lineH * 0.5f)), withAlpha(valueColor, alpha),
-                    shownValue.c_str());
-    }
-    dl->AddText(ImVec2(r.min.x + pad, std::floor(midY - lineH * 1.08f)), withAlpha(col::kText, alpha),
-                ellipsize(label, width - valueW).c_str());
-    dl->AddText(ImVec2(r.min.x + pad, std::floor(midY + lineH * 0.08f)), withAlpha(col::kTextDim, alpha),
-                ellipsize(sub, width - valueW).c_str());
+    drawLines(dl, valueLines, r.max.x - pad, midY, withAlpha(valueColor, alpha), true);
+    drawLabelSub(dl, labelLines, subLines, r.min.x + pad, midY, withAlpha(col::kText, alpha),
+                 withAlpha(col::kTextDim, alpha));
     return r.pressed;
 }
 
 bool optionRow(const char* id, const std::string& label, const std::string& sub, bool checked, bool enabled) {
-    const float lineH = ImGui::GetFontSize();
-    const ItemResult r = item(id, 0.0f, sub.empty() ? rowHeight() : lineH * 2.2f + em(isSwitch() ? 1.1f : 0.9f), enabled);
-    ImDrawList* dl = ImGui::GetWindowDrawList();
     const float pad = em(0.9f);
+    const float width = std::max(1.0f, ImGui::GetContentRegionAvail().x) - pad * 3.0f - em(1.2f);
+    const std::vector<std::string> labelLines = wrapText(label, width);
+    std::vector<std::string> subLines;
+    if (!sub.empty()) subLines = wrapText(sub, width);
+    const float lineH = ImGui::GetFontSize();
+    const float h = sub.empty() ? rowHeight() + lineH * static_cast<float>(labelLines.size() - 1)
+                                : subRowHeight(labelLines.size() + subLines.size());
+    const ItemResult r = item(id, 0.0f, h, enabled);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
     const float alpha = enabled ? 1.0f : 0.4f;
     if (r.focused) {
         dl->AddRectFilled(r.min, r.max, col::kHighlightBg, 4.0f);
@@ -337,16 +398,12 @@ bool optionRow(const char* id, const std::string& label, const std::string& sub,
         dl->AddLine(ImVec2(r.min.x + pad * 0.4f, r.max.y - 0.5f), ImVec2(r.max.x - pad * 0.4f, r.max.y - 0.5f), col::kLine);
     }
     const float midY = (r.min.y + r.max.y) * 0.5f;
-    const float width = r.max.x - r.min.x - pad * 3.0f - em(1.2f);
     const ImU32 labelColor = checked ? col::kTeal : col::kText;
     if (sub.empty()) {
-        dl->AddText(ImVec2(r.min.x + pad, std::floor(midY - lineH * 0.5f)), withAlpha(labelColor, alpha),
-                    ellipsize(label, width).c_str());
+        drawLines(dl, labelLines, r.min.x + pad, midY, withAlpha(labelColor, alpha));
     } else {
-        dl->AddText(ImVec2(r.min.x + pad, std::floor(midY - lineH * 1.08f)), withAlpha(labelColor, alpha),
-                    ellipsize(label, width).c_str());
-        dl->AddText(ImVec2(r.min.x + pad, std::floor(midY + lineH * 0.08f)), withAlpha(col::kTextDim, alpha),
-                    ellipsize(sub, width).c_str());
+        drawLabelSub(dl, labelLines, subLines, r.min.x + pad, midY, withAlpha(labelColor, alpha),
+                     withAlpha(col::kTextDim, alpha));
     }
     if (checked) {
         // Coche turquoise à droite.
@@ -397,9 +454,18 @@ void textDim(const std::string& text, bool wrap) { textColored(col::kTextDim, te
 
 void textColored(ImU32 color, const std::string& text, bool wrap) {
     ImGui::PushStyleColor(ImGuiCol_Text, color);
-    if (wrap) ImGui::PushTextWrapPos(0.0f);
-    ImGui::TextUnformatted(text.c_str());
-    if (wrap) ImGui::PopTextWrapPos();
+    if (wrap) {
+        // Passage à la ligne fait ici : il garde chaque signe avec son mot (« Conflit : »).
+        std::string shown;
+        for (const std::string& l : wrapText(text, std::max(1.0f, ImGui::GetContentRegionAvail().x))) {
+            shown += l;
+            shown += '\n';
+        }
+        shown.pop_back();  // wrapText renvoie toujours au moins une ligne
+        ImGui::TextUnformatted(shown.c_str(), shown.c_str() + shown.size());
+    } else {
+        ImGui::TextUnformatted(text.c_str());
+    }
     ImGui::PopStyleColor();
 }
 
@@ -558,11 +624,14 @@ void drawButtonHint(ImDrawList* dl, const ImVec2& pos, const char* letter, const
 
 void dot(ImDrawList* dl, const ImVec2& center, float radius, ImU32 color) { dl->AddCircleFilled(center, radius, color); }
 
+void setEllipsizeHook(void (*hook)(const std::string& text)) { g_ellipsizeHook = hook; }
+
 std::string ellipsize(const std::string& text, float width, ImFont* font, float size) {
     if (!font) font = ImGui::GetFont();
     if (size <= 0.0f) size = ImGui::GetFontSize();
     size = std::round(size);
     if (font->CalcTextSizeA(size, FLT_MAX, 0.0f, text.c_str(), text.c_str() + text.size()).x <= width) return text;
+    if (g_ellipsizeHook) g_ellipsizeHook(text);
     const char* dots = "\xE2\x80\xA6";  // …
     const float limit = width - font->CalcTextSizeA(size, FLT_MAX, 0.0f, dots).x;
     float used = 0.0f;
@@ -577,6 +646,80 @@ std::string ellipsize(const std::string& text, float width, ImFont* font, float 
         i = n;
     }
     return text.substr(0, keep) + dots;
+}
+
+namespace {
+
+// Peut-on passer à la ligne sur les espaces [sp, after) ? Pas devant un signe qui reste avec le mot
+// d'avant (« Conflit : … »), ni après « « ».
+bool canBreakAt(const std::string& text, size_t sp, size_t after) {
+    static const char* const kGlued[] = {":", ";", "!", "?", ")", "\xC2\xBB" /* » */, "\xC2\xB7" /* · */,
+                                         "\xE2\x80\xA6" /* … */};
+    for (const char* g : kGlued) {
+        if (text.compare(after, std::char_traits<char>::length(g), g) == 0) return false;
+    }
+    return !(sp >= 2 && text.compare(sp - 2, 2, "\xC2\xAB") == 0);
+}
+
+}  // namespace
+
+std::vector<std::string> wrapText(const std::string& text, float width, ImFont* font, float size, int maxLines) {
+    if (!font) font = ImGui::GetFont();
+    if (size <= 0.0f) size = ImGui::GetFontSize();
+    size = std::round(size);
+    const char* s = text.c_str();
+    auto widthOf = [&](size_t a, size_t b) { return font->CalcTextSizeA(size, FLT_MAX, 0.0f, s + a, s + b).x; };
+    std::vector<std::string> lines;
+    size_t start = 0;
+    for (;;) {
+        if (maxLines > 0 && static_cast<int>(lines.size()) == maxLines - 1) {
+            std::string rest = text.substr(start);
+            std::replace(rest.begin(), rest.end(), '\n', ' ');
+            lines.push_back(ellipsize(rest, width, font, size));
+            break;
+        }
+        const size_t stop = std::min(text.find('\n', start), text.size());  // fin du paragraphe
+        if (stop == start || widthOf(start, stop) <= width) {
+            lines.emplace_back(text, start, stop - start);
+            if (stop == text.size()) break;
+            start = stop + 1;
+            continue;
+        }
+        // Plus longue ligne qui tient, coupée à un espace permis (à défaut, à n'importe quel espace).
+        size_t end = std::string::npos, next = 0, looseEnd = std::string::npos, looseNext = 0;
+        for (size_t sp = text.find(' ', start); sp < stop;) {
+            size_t after = sp;
+            while (after < stop && text[after] == ' ') ++after;
+            if (sp > start) {
+                if (widthOf(start, sp) > width) break;
+                looseEnd = sp;
+                looseNext = after;
+                if (canBreakAt(text, sp, after)) {
+                    end = sp;
+                    next = after;
+                }
+            }
+            sp = text.find(' ', after);
+        }
+        if (end == std::string::npos) {
+            end = looseEnd;
+            next = looseNext;
+        }
+        if (end == std::string::npos) {
+            // Premier mot trop long : coupé entre deux lettres (au moins une par ligne).
+            end = start;
+            while (end < stop) {
+                size_t n = end + 1;
+                while (n < stop && (static_cast<unsigned char>(text[n]) & 0xC0) == 0x80) ++n;
+                if (end > start && widthOf(start, n) > width) break;
+                end = n;
+            }
+            next = end;
+        }
+        lines.emplace_back(text, start, end - start);
+        start = next;
+    }
+    return lines;
 }
 
 }  // namespace sb::ui

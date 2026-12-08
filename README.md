@@ -255,13 +255,13 @@ Remplacez `tools/logo.png`, lancez `tools/make_icons.ps1` (il refait `switch/ico
 
 1. Mettez le même numéro de version dans `pc/gui/app.hpp` (`kAppVersion`), `pc/gui/mistyfile.rc` (4 endroits), `switch/Makefile` (`APP_VERSION`) et `switch/source/main.cpp` (`kVersion`), et complétez [CHANGELOG.md](CHANGELOG.md). Le script vérifie que tout concorde.
 2. Lancez `powershell -ExecutionPolicy Bypass -File tools\package_release.ps1`. Le script compile les deux apps à neuf, lance les tests et prépare dans `dist/` le zip Windows, le `.nro` et le fichier `SHA256SUMS.txt`.
-3. Envoyez le code sur GitHub et marquez la version (ici 0.6.0) :
+3. Envoyez le code sur GitHub et marquez la version (ici 0.5.1) :
    ```bash
    git add .
-   git commit -m "Version 0.6.0"
+   git commit -m "Version 0.5.1"
    git push
-   git tag v0.6.0
-   git push origin v0.6.0
+   git tag v0.5.1
+   git push origin v0.5.1
    ```
 4. Sur GitHub, **Releases > Draft a new release** : choisissez le tag, collez le texte de `dist/<version>/notes.md`, et joignez le zip, le `.nro` et `SHA256SUMS.txt`.
 

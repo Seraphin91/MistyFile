@@ -11,14 +11,23 @@ namespace {
 
 bool sw() { return isSwitch(); }
 
-// Texte centré horizontalement sur cx, en haut à y ; renvoie sa hauteur.
+// Lignes du texte passé à la ligne sur maxWidth, chacune centrée sur cx, la première en haut à y ;
+// renvoie la hauteur.
+float centeredText(ImDrawList* dl, ImFont* font, float size, float cx, float y, ImU32 color,
+                   const std::vector<std::string>& lines) {
+    size = std::round(size);
+    for (const std::string& l : lines) {
+        const char* end = l.c_str() + l.size();
+        const float w = font->CalcTextSizeA(size, FLT_MAX, 0.0f, l.c_str(), end).x;
+        dl->AddText(font, size, ImVec2(std::floor(cx - w * 0.5f), std::floor(y)), color, l.c_str(), end);
+        y += size;
+    }
+    return size * static_cast<float>(lines.size());
+}
+
 float centeredText(ImDrawList* dl, ImFont* font, float size, float cx, float y, ImU32 color, const std::string& text,
                    float maxWidth) {
-    size = std::round(size);
-    const std::string shown = ellipsize(text, maxWidth, font, size);
-    const ImVec2 ts = font->CalcTextSizeA(size, FLT_MAX, 0.0f, shown.c_str());
-    dl->AddText(font, size, ImVec2(std::floor(cx - ts.x * 0.5f), std::floor(y)), color, shown.c_str());
-    return ts.y;
+    return centeredText(dl, font, size, cx, y, color, wrapText(text, maxWidth, font, size));
 }
 
 }  // namespace
@@ -56,18 +65,17 @@ void Home::beginScreen(const char* id) {
     ImGui::PopStyleVar();
 }
 
-// Logo et nom de l'app, centrés ; le nom est à l'échelle du logo.
+// Logo et nom de l'app : le nom au milieu de l'écran (entre les deux cases), le logo à sa
+// gauche. Le nom est à l'échelle du logo.
 void Home::drawTitle(const ImVec2& min, const ImVec2& max, float logoSize) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const float titleSize = std::round(logoSize * 0.72f);
     const ImVec2 ts = boldFont()->CalcTextSizeA(titleSize, FLT_MAX, 0.0f, "MistyFile");
     const float gap = std::round(logoSize * 0.28f);
-    const float width = logoSize + gap + ts.x;
-    const float x = std::floor((min.x + max.x - width) * 0.5f);
+    const float textX = std::floor((min.x + max.x - ts.x) * 0.5f);
     const float midY = (min.y + max.y) * 0.5f;
-    drawAppLogo(dl, ImVec2(x, std::floor(midY - logoSize * 0.5f)), logoSize);
-    dl->AddText(boldFont(), titleSize, ImVec2(x + logoSize + gap, std::floor(midY - ts.y * 0.5f)), col::kText,
-                "MistyFile");
+    drawAppLogo(dl, ImVec2(textX - gap - logoSize, std::floor(midY - logoSize * 0.5f)), logoSize);
+    dl->AddText(boldFont(), titleSize, ImVec2(textX, std::floor(midY - ts.y * 0.5f)), col::kText, "MistyFile");
 }
 
 void Home::drawFooter(const ImVec2& min, const ImVec2& max) {
@@ -98,18 +106,28 @@ bool Home::card(const char* id, AppMode mode, Glyph glyph, const std::string& ti
     if (r.hovered && !r.focused) dl->AddRectFilled(r.min, r.max, col::kHover, rounding);
     if (r.focused) drawHighlight(r.min, r.max, rounding);
 
-    const float cx = (r.min.x + r.max.x) * 0.5f;
-    drawGlyph(dl, glyph, ImVec2(cx, r.min.y + size * 0.38f), size * 0.34f, r.focused ? col::kTeal : col::kText);
+    // Le titre et le sous-titre passent à la ligne au besoin, vers le bas (les titres des deux cases
+    // restent alignés) ; le contenu ne remonte que s'il sortirait de la case.
     const float inner = size - em(1.6f);
-    centeredText(dl, boldFont(), ImGui::GetFontSize() * 1.3f, cx, r.min.y + size * 0.65f,
-                 r.focused ? col::kTeal : col::kText, title, inner);
-    centeredText(dl, ImGui::GetFont(), ImGui::GetFontSize(), cx, r.min.y + size * 0.65f + em(1.9f), col::kTextDim,
-                 sub, inner);
+    const float titleSize = std::round(ImGui::GetFontSize() * 1.3f);
+    const std::vector<std::string> titleLines = wrapText(title, inner, boldFont(), titleSize);
+    const std::vector<std::string> subLines = wrapText(sub, inner);
+    const float textBottom = size * 0.65f + titleSize * static_cast<float>(titleLines.size() - 1) + em(1.9f) +
+                             ImGui::GetFontSize() * static_cast<float>(subLines.size());
+    const float top = r.min.y - std::max(0.0f, textBottom - (size - em(0.8f)));
+    const float cx = (r.min.x + r.max.x) * 0.5f;
+    drawGlyph(dl, glyph, ImVec2(cx, top + size * 0.38f), size * 0.34f, r.focused ? col::kTeal : col::kText);
+    const float titleY = top + size * 0.65f;
+    const float titleH = centeredText(dl, boldFont(), titleSize, cx, titleY, r.focused ? col::kTeal : col::kText,
+                                      titleLines);
+    centeredText(dl, ImGui::GetFont(), ImGui::GetFontSize(), cx, titleY + titleH + em(1.9f) - titleSize, col::kTextDim,
+                 subLines);
     return r.pressed;
 }
 
 bool Home::draw(AppMode& chosen) {
     beginScreen("##home");
+    backPressed();  // B ne fait rien ici (et ne doit pas agir plus tard, dans le mode choisi)
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     const ImVec2 min = vp->Pos;
     const ImVec2 max(vp->Pos.x + vp->Size.x, vp->Pos.y + vp->Size.y);
@@ -170,18 +188,11 @@ bool Home::drawCloudSoon() {
     y += em(5.5f);
     y += centeredText(dl, boldFont(), ImGui::GetFontSize() * 1.45f, cx, y, col::kText, tr("Coming soon"), width);
     y += em(0.8f);
-    // Texte centré : bloc aussi large que le texte (au plus width), retour à la ligne au besoin.
-    const char* text = tr("Syncing with Google Drive is being built: it arrives in a coming version.");
-    const float blockW = std::min(width, ImGui::CalcTextSize(text).x);
-    ImGui::SetCursorScreenPos(ImVec2(std::floor(cx - blockW * 0.5f), y));
-    ImGui::PushTextWrapPos(ImGui::GetCursorPos().x + blockW + 1.0f);
-    ImGui::PushStyleColor(ImGuiCol_Text, col::kTextDim);
-    ImGui::TextUnformatted(text);
-    ImGui::PopStyleColor();
-    ImGui::PopTextWrapPos();
+    y += centeredText(dl, ImGui::GetFont(), ImGui::GetFontSize(), cx, y, col::kTextDim,
+                      tr("Syncing with Google Drive is being built: it arrives in a coming version."), width);
 
     const std::string label = tr("Back to home");
-    ImGui::SetCursorScreenPos(ImVec2(std::floor(cx - buttonWidth(label.c_str()) * 0.5f), ImGui::GetCursorScreenPos().y + em(1.5f)));
+    ImGui::SetCursorScreenPos(ImVec2(std::floor(cx - buttonWidth(label.c_str()) * 0.5f), y + em(1.7f)));
     if (backFocus_) focusNext();
     bool back = button(label.c_str(), ButtonStyle::Primary);
     cancelFocusNext();

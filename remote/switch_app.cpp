@@ -708,7 +708,6 @@ void SwitchApp::setSwitchBackups(int n) {
     saveSwitchSettings();
 }
 
-// Langue commune aux deux apps : celle choisie ici part vers le PC ; sinon on suit celle du PC.
 // Nombre de copies propre à certains jeux (choisi sur le PC ou ici) : la console l'applique
 // à ses propres copies, rangées par emplacement de save. Recalculé quand l'état des jeux change.
 void SwitchApp::syncGameBackups() {
@@ -734,6 +733,7 @@ void SwitchApp::syncGameBackups() {
     host_.setGameBackups(gameBackups_);
 }
 
+// Langue commune aux deux apps : celle choisie ici part vers le PC ; sinon on suit celle du PC.
 void SwitchApp::syncLanguage() {
     if (!model_.online()) return;
     if (langPending_) {

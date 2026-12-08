@@ -15,6 +15,10 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <ctime>
+#include <exception>
 #include <functional>
 #include <memory>
 #include <string>
@@ -32,7 +36,7 @@
 
 namespace {
 
-constexpr const char* kVersion = "0.5.0";
+constexpr const char* kVersion = "0.5.1";
 constexpr int kWidth = 1280;
 constexpr int kHeight = 720;
 constexpr float kFontSize = 21.0f;
@@ -425,8 +429,11 @@ void loadLanguage() {
     sb::i18n::setLanguage(sb::i18n::normalize(text.substr(from, end == std::string::npos ? end : end - from)));
 }
 
-void setupImGui(Services& services) {
+// Le rendu est préparé avant d'ajouter la police : l'image des polices est créée dès l'ajout,
+// et doit l'être directement au format du rendu (Alpha8).
+void setupImGui(Services& services, sb::ui::SoftRenderer& renderer) {
     ImGui::CreateContext();
+    renderer.init();
     ImGuiIO& io = ImGui::GetIO();
     io.IniFilename = nullptr;
     io.LogFilename = nullptr;
@@ -483,12 +490,12 @@ void run() {
     input.init();
     const bool servicesOk = services.init();
     loadLanguage();
-    setupImGui(services);
+    setupImGui(services, screen.renderer());
     if (!screen.init()) {
+        screen.renderer().shutdown();
         ImGui::DestroyContext();
         return;
     }
-    screen.renderer().init();
 
     struct Cleanup {
         Screen& screen;
@@ -558,9 +565,130 @@ void run() {
     host.setApp(nullptr);
 }
 
+// ================================================================= Diagnostic des plantages
+// Une vérification interne qui échoue (assert, y compris celles d'ImGui), une erreur que rien
+// n'a rattrapée ou une exception du processeur (accès mémoire invalide...) arrête l'app. Avant,
+// on note où dans sdmc:/config/MistyFile/crash.txt, pour pouvoir corriger sans console de
+// débogage. Les adresses « +0x... » sont relatives au début du code : elles se retrouvent dans
+// le MistyFile.elf de la même compilation (aarch64-none-elf-addr2line -f -C -e MistyFile.elf).
+
+// Écrit directement par le service de la carte SD : ni malloc ni stdio, qui peuvent être
+// abîmés au moment du plantage.
+void writeCrash(const char* text) {
+    FsFileSystem* fs = fsdevGetDeviceFileSystem("sdmc");
+    if (!fs) return;
+    const char* path = "/config/MistyFile/crash.txt";
+    const s64 size = static_cast<s64>(std::strlen(text));
+    fsFsDeleteFile(fs, path);
+    if (R_FAILED(fsFsCreateFile(fs, path, size, 0))) return;
+    FsFile f;
+    if (R_FAILED(fsFsOpenFile(fs, path, FsOpenMode_Write, &f))) return;
+    fsFileWrite(&f, 0, text, static_cast<u64>(size), FsWriteOption_Flush);
+    fsFileClose(&f);
+}
+
+// Date et heure, sans allocation.
+void crashTime(char* out, size_t size) {
+    const time_t now = std::time(nullptr);
+    struct tm t {};
+    if (!localtime_r(&now, &t) || std::strftime(out, size, "%Y-%m-%d %H:%M:%S", &t) == 0) out[0] = '\0';
+}
+
+void onTerminate() {
+    char buf[768], when[32];
+    crashTime(when, sizeof(when));
+    std::string what = "unknown";
+    try {
+        if (std::exception_ptr e = std::current_exception()) std::rethrow_exception(e);
+        what = "std::terminate without exception";
+    } catch (const std::exception& e) {
+        what = e.what();
+    } catch (...) {
+    }
+    std::snprintf(buf, sizeof(buf), "MistyFile %s, %s\nUncaught exception: %s\n", kVersion, when, what.c_str());
+    writeCrash(buf);
+    std::abort();
+}
+
 }  // namespace
 
+extern "C" {
+
+void __assert_func(const char* file, int line, const char* func, const char* expr) {
+    char buf[1024], when[32];
+    crashTime(when, sizeof(when));
+    std::snprintf(buf, sizeof(buf), "MistyFile %s, %s\nAssertion failed: %s\n%s:%d\n%s\n", kVersion, when,
+                  expr ? expr : "", file ? file : "", line, func ? func : "");
+    writeCrash(buf);
+    std::abort();
+}
+
+// Exception du processeur : libnx appelle ce gestionnaire sur sa propre pile, puis arrête l'app
+// comme avant (svcBreak, rapport d'Atmosphère) quand il rend la main.
+alignas(16) u8 __nx_exception_stack[0x8000];
+u64 __nx_exception_stack_size = sizeof(__nx_exception_stack);
+extern char __rodata_start[];  // fin du code
+
+void __libnx_exception_handler(ThreadExceptionDump* ctx) {
+    // Début du code : la zone mémoire qui contient ce gestionnaire commence là où l'app est
+    // chargée (__start__ de libnx est un symbole absolu, il vaudrait 0 ici).
+    u64 base = 0;
+    u64 end = reinterpret_cast<u64>(__rodata_start);
+    {
+        MemoryInfo code{};
+        u32 info = 0;
+        if (R_SUCCEEDED(svcQueryMemory(&code, &info, reinterpret_cast<u64>(&__libnx_exception_handler)))) {
+            base = code.addr;
+            end = std::min(end, code.addr + code.size);
+        }
+    }
+    static char buf[4096];
+    size_t n = 0;
+    auto put = [&](const char* fmt, auto... args) {
+        if (n + 1 >= sizeof(buf)) return;
+        const int k = std::snprintf(buf + n, sizeof(buf) - n, fmt, args...);
+        if (k > 0) n = std::min(sizeof(buf) - 1, n + static_cast<size_t>(k));
+    };
+    auto addr = [&](const char* name, u64 a) {
+        if (a >= base && a < end) put("%s +0x%llx\n", name, static_cast<unsigned long long>(a - base));
+        else put("%s 0x%llx\n", name, static_cast<unsigned long long>(a));
+    };
+    char when[32];
+    crashTime(when, sizeof(when));
+    put("MistyFile %s, %s\nCPU exception 0x%x, esr 0x%x, far 0x%llx\ncode 0x%llx-0x%llx rodata 0x%llx\n", kVersion,
+        when, ctx->error_desc, ctx->esr, static_cast<unsigned long long>(ctx->far.x),
+        static_cast<unsigned long long>(base), static_cast<unsigned long long>(end),
+        static_cast<unsigned long long>(reinterpret_cast<u64>(__rodata_start)));
+    addr("pc", ctx->pc.x);
+    addr("lr", ctx->lr.x);
+    put("sp 0x%llx fp 0x%llx\n", static_cast<unsigned long long>(ctx->sp.x), static_cast<unsigned long long>(ctx->fp.x));
+    for (int i = 0; i < 29; ++i) {
+        put("x%d 0x%llx%s", i, static_cast<unsigned long long>(ctx->cpu_gprs[i].x), i % 4 == 3 || i == 28 ? "\n" : "  ");
+    }
+    // Pile : les valeurs qui tombent dans le code sont des adresses de retour (la suite des appels).
+    MemoryInfo mi{};
+    u32 pageInfo = 0;
+    const u64 sp = ctx->sp.x;
+    if (R_SUCCEEDED(svcQueryMemory(&mi, &pageInfo, sp)) && (mi.perm & Perm_R) && mi.addr + mi.size > sp) {
+        const u64 top = std::min<u64>(mi.addr + mi.size, sp + 0x20000);
+        put("stack");
+        int found = 0;
+        for (u64 p = sp & ~u64{7}; p + 8 <= top && found < 80; p += 8) {
+            const u64 v = *reinterpret_cast<const u64*>(p);
+            if (v >= base && v < end) {
+                put(" +0x%llx", static_cast<unsigned long long>(v - base));
+                ++found;
+            }
+        }
+        put("\n");
+    }
+    writeCrash(buf);
+}
+
+}  // extern "C"
+
 int main(int /*argc*/, char** /*argv*/) {
+    std::set_terminate(onTerminate);
     run();
     return 0;
 }
