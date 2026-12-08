@@ -430,25 +430,24 @@ private:
     bool listFiles(const std::map<std::string, std::string>& params, http::Response& resp) {
         auto qi = params.find("q");
         const std::string q = qi == params.end() ? "" : qi->second;
-        std::string key, value;
+        // Filtres « appProperties has { key='k' and value='v' } », reliés par « or ».
+        std::vector<std::pair<std::string, std::string>> wanted;
         const std::string marker = "appProperties has { key='";
-        const size_t k = q.find(marker);
-        if (k != std::string::npos) {
+        for (size_t k = q.find(marker); k != std::string::npos; k = q.find(marker, k + 1)) {
             const size_t kEnd = q.find('\'', k + marker.size());
             const size_t v = q.find("value='", kEnd);
             const size_t vEnd = q.find('\'', v + 7);
-            key = q.substr(k + marker.size(), kEnd - k - marker.size());
-            value = q.substr(v + 7, vEnd - v - 7);
+            wanted.emplace_back(q.substr(k + marker.size(), kEnd - k - marker.size()), q.substr(v + 7, vEnd - v - 7));
         }
         const bool liveOnly = q.find("trashed = false") != std::string::npos;
         std::vector<const FakeFile*> match;
         for (const auto& [id, f] : files) {
             if (liveOnly && f.trashed) continue;
-            if (!key.empty()) {
-                auto it = f.props.find(key);
-                if (it == f.props.end() || it->second != value) continue;
-            }
-            match.push_back(&f);
+            const bool hit = wanted.empty() || std::any_of(wanted.begin(), wanted.end(), [&f](const auto& kv) {
+                                 auto it = f.props.find(kv.first);
+                                 return it != f.props.end() && it->second == kv.second;
+                             });
+            if (hit) match.push_back(&f);
         }
         auto pt = params.find("pageToken");
         const size_t start = pt == params.end() ? 0 : static_cast<size_t>(std::stoul(pt->second));

@@ -2,8 +2,8 @@
 
 // Rangement des saves sur Google Drive, commun au PC et (plus tard) à la Switch :
 //
-//   MistyFile/                         dossier racine              mf=root
-//     <nom du jeu>/                    un dossier par jeu          mf=game, key ; description : le jeu (JSON)
+//   MistyFile/                         dossier racine              mf=root ; keep : copies gardées (tous les jeux)
+//     <nom du jeu>/                    un dossier par jeu          mf=game, key, keep ; description : le jeu (JSON)
 //       <nom du jeu>.zip               la save actuelle            mf=save, key, hash, files, bytes, date, from, dev
 //       <nom du jeu> (<date>).zip      ses anciennes versions      mf=old, mêmes propriétés
 //       icon.png                       son image (PNG 256 x 256)   mf=icon, key, hash (SHA-256 du fichier)
@@ -69,6 +69,11 @@ uint32_t iconVersion(const std::string& hash);
 // Empreinte d'un fichier d'image (SHA-256, hexadécimal).
 std::string iconHash(const std::string& png);
 
+// Anciennes versions gardées sur le Drive : réglage partagé par tous les appareils, enregistré
+// sur le Drive (propriété keep du dossier racine, et du dossier d'un jeu pour un nombre propre à lui).
+constexpr int kDefaultDriveKeep = 10;
+constexpr int kMaxDriveKeep = 100;
+
 struct RemoteGame {
     std::string key;
     std::string folderId;  // "" : pas encore de dossier
@@ -82,13 +87,17 @@ struct RemoteGame {
     std::vector<SaveFile> older;  // anciennes versions, de la plus récente à la plus ancienne
     bool hasIcon = false;
     IconFile icon;                // la plus récente
+    int keep = -1;                // anciennes versions gardées pour ce jeu (-1 : réglage général)
 };
 
 struct Snapshot {
     std::string rootId;                       // "" : rien encore sur le Drive
     std::string switchId;                     // MistyFile/switch ("" : pas encore créé) ; d'autres consoles plus tard
     std::map<std::string, RemoteGame> games;  // par clé
+    int keep = -1;                            // réglage général (-1 : jamais choisi, kDefaultDriveKeep)
     const RemoteGame* find(const std::string& key) const;
+    // Anciennes versions gardées pour ce jeu ("" : réglage général), défaut compris.
+    int keepFor(const std::string& key) const;
 };
 
 class Store {
@@ -99,9 +108,10 @@ public:
     bool scan(Snapshot& out, std::string& err);
 
     // Envoie une save (fichier zip prêt, lu par read). L'ancienne devient une ancienne version ;
-    // seules les keep plus récentes sont gardées (0 : aucune). snap est mis à jour.
+    // seules les plus récentes sont gardées, autant que le réglage du Drive (relu juste avant).
+    // snap est mis à jour.
     bool putSave(Snapshot& snap, const std::string& key, const GameMeta& meta, SaveFile info,
-                 const google::Drive::ReadAt& read, int keep, std::string& err, const Progress& progress = nullptr);
+                 const google::Drive::ReadAt& read, std::string& err, const Progress& progress = nullptr);
 
     bool getSave(const SaveFile& save, const http::Sink& sink, const std::function<bool()>& restart,
                  std::string& err);
@@ -114,6 +124,11 @@ public:
     bool putIcon(Snapshot& snap, const std::string& key, const GameMeta& meta, const std::string& png, std::string& err);
     // Contenu de l'image, vérifié : taille et empreinte annoncées.
     bool getIcon(const IconFile& icon, std::string& png, std::string& err);
+
+    // Anciennes versions à garder, enregistré sur le Drive pour tous les appareils : réglage
+    // général (key vide, 0 à kMaxDriveKeep) ou propre à un jeu déjà sur le Drive (-1 : réglage
+    // général). Appliqué au prochain envoi. snap est mis à jour.
+    bool setKeep(Snapshot& snap, const std::string& key, int keep, std::string& err);
 
     // Range dans MistyFile/switch les dossiers de jeux d'avant (directement dans MistyFile).
     // Sans gravité si cela échoue : refait à la vérification suivante.

@@ -63,7 +63,11 @@ struct GameInfo {
     uint32_t iconVersion = 0;  // 0 = pas d'image (image par défaut)
     std::string iconSource;    // "", "auto", "title:<id>", "nro:<chemin>", "file", "none"
     // Copies de sécurité propres à ce jeu, sur le PC comme sur la Switch (-1 : réglage général).
+    // En mode Google Drive : celles de cet appareil seulement.
     int backupsKeep = -1;
+    // Mode Google Drive : anciennes versions gardées sur le Drive pour ce jeu, réglage partagé par
+    // tous les appareils (-1 : réglage général). Propre à l'app : pas transmis par le protocole.
+    int driveKeep = -1;
     // Mode Google Drive : jeu seulement sur le Drive (envoyé par un autre appareil), pas encore
     // sur cet appareil. Propre à l'app : pas transmis par le protocole.
     bool driveOnly = false;
@@ -85,7 +89,10 @@ struct Status {
 
 struct Settings {
     std::string pcName;
-    int backupsToKeep = 10;
+    int backupsToKeep = 10;  // copies de sécurité de cet appareil
+    // Mode Google Drive : anciennes versions gardées sur le Drive, réglage partagé par tous les
+    // appareils (-1 : Drive pas encore lu). Propre à l'app : pas transmis par le protocole.
+    int driveBackups = -1;
     bool confirmOverwrite = true;
     bool autoCheck = true;
     float textScale = 1.0f;

@@ -265,7 +265,10 @@ private:
             for (int j = 0; j < ncomp_; ++j) {
                 if (comp_[j].id == id) c = &comp_[j];
             }
-            if (!c || td > 3 || ta > 3 || !dc_[td].defined || !ac_[ta].defined || !qtDefined_[c->tq]) return false;
+            // Séquentiel : chaque composante dans un seul passage (sinon, travail sans fin borné que par la taille).
+            if (!c || c->seen || td > 3 || ta > 3 || !dc_[td].defined || !ac_[ta].defined || !qtDefined_[c->tq]) {
+                return false;
+            }
             for (int j = 0; j < i; ++j) {
                 if (sc[j] == c) return false;
             }

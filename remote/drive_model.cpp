@@ -405,7 +405,6 @@ DriveModel::GameTask DriveModel::taskFor(const cloud::ListGame& game) const {
     t.loc = game.loc;
     t.key = cloud::gameKey(game.loc);
     t.reference = game.hash;
-    t.keep = game.backupsKeep >= 0 ? game.backupsKeep : settings_.backupsToKeep;
     t.meta.name = game.name;
     t.meta.loc = game.loc;
     t.meta.titleName = game.titleName;
@@ -422,7 +421,7 @@ void DriveModel::queue(Job job) {
         st.pending++;
         if (job.kind == Job::Kind::Sync) st.lastMessage.clear();
     }
-    if (job.kind == Job::Kind::Trash) states_[job.id].pending++;
+    if ((job.kind == Job::Kind::Trash || job.kind == Job::Kind::Keep) && !job.id.empty()) states_[job.id].pending++;
     if (job.kind == Job::Kind::Sync || job.kind == Job::Kind::Trash) transfers_++;
     if (job.kind == Job::Kind::Check || job.kind == Job::Kind::Sync) {
         for (const auto& [key, d] : icons_) job.iconHave[key] = d.version;
@@ -448,7 +447,7 @@ void DriveModel::cancelQueued() {
     }
     for (const auto& job : dropped) {
         for (const auto& t : job.games) finishGame(t.id, false, "");
-        if (job.kind == Job::Kind::Trash) finishGame(job.id, false, "");
+        if ((job.kind == Job::Kind::Trash || job.kind == Job::Kind::Keep) && !job.id.empty()) finishGame(job.id, false, "");
         if (job.kind == Job::Kind::Sync || job.kind == Job::Kind::Trash) transfers_--;
     }
 }
@@ -474,6 +473,25 @@ void DriveModel::applyScan(bool ok, std::shared_ptr<const cloud::Snapshot> snap,
         scanError_ = err;
     }
     dirty_ = true;
+}
+
+// Nombre d'anciennes versions sur le Drive (key "" : réglage général) : affiché tout de suite,
+// enregistré sur le Drive par le thread du Drive, puis la liste relue montre ce qui l'a été.
+void DriveModel::queueKeep(const std::string& key, const std::string& id, int keep) {
+    if (!snap_) return;
+    auto shown = std::make_shared<cloud::Snapshot>(*snap_);
+    if (key.empty()) {
+        shown->keep = keep;
+    } else if (auto it = shown->games.find(key); it != shown->games.end()) {
+        it->second.keep = keep;
+    }
+    snap_ = std::move(shown);
+    Job job;
+    job.kind = Job::Kind::Keep;
+    job.key = key;
+    job.id = id;
+    job.keep = keep;
+    queue(std::move(job));
 }
 
 void DriveModel::recordDrive(const std::string& id, const std::string& hash, const std::string& from) {
@@ -526,6 +544,7 @@ void DriveModel::rebuild() {
     settings_.confirmOverwrite = list_.confirmOverwrite;
     settings_.autoCheck = list_.autoCheck;
     const bool driveKnown = snap_ != nullptr;
+    settings_.driveBackups = driveKnown ? snap_->keepFor("") : -1;
     games_.clear();
     iconKeys_.clear();
     const auto showIcon = [this](const std::string& key, model::GameInfo& info) {
@@ -569,6 +588,7 @@ void DriveModel::rebuild() {
         info.lastSync = g.sync;
         info.lastFrom = g.from;
         info.backupsKeep = g.backupsKeep;
+        info.driveKeep = r ? r->keep : -1;
         info.iconSource = g.iconSource;
         showIcon(key, info);
         if (st.local.busy) {
@@ -626,6 +646,7 @@ void DriveModel::rebuild() {
             info.swFiles = r.save.files;
             info.swBytes = r.save.bytes;
             info.swHash = r.save.hash;
+            info.driveKeep = r.keep;
             showIcon(key, info);
             extra.push_back(std::move(info));
         }
@@ -708,6 +729,17 @@ std::string DriveModel::addGame(const model::NewGame& ng, std::string& err) {
 bool DriveModel::updateGame(const std::string& id, const std::string& key, const std::vector<std::string>& values,
                             std::string& err) {
     cloud::ListGame* g = list_.find(id);
+    if (key == "drive-backups") {  // réglage enregistré sur le Drive : jeu de la liste ou seulement sur le Drive
+        const std::string driveKey = g ? cloud::gameKey(g->loc) : driveOnlyKey(id);
+        const cloud::RemoteGame* r = snap_ && !driveKey.empty() ? snap_->find(driveKey) : nullptr;
+        int n = -1;
+        if (!online() || !r || r->folderId.empty() || values.size() != 1 || !cloud::backupsValue(values[0], n)) {
+            err = tr("Unable to apply the change");
+            return false;
+        }
+        if (n != r->keep) queueKeep(driveKey, id, n);
+        return true;
+    }
     if (!g) {
         const std::string driveKey = driveOnlyKey(id);
         if (driveKey.empty() || key != "add") {
@@ -807,7 +839,13 @@ void DriveModel::removeGame(const std::string& id) {
 }
 
 bool DriveModel::setSettings(const model::Settings& settings, std::string& err) {
-    (void)err;
+    if (settings.driveBackups >= 0 && settings.driveBackups != settings_.driveBackups) {
+        if (!online() || !snap_ || settings.driveBackups > cloud::kMaxDriveKeep) {
+            err = tr("Unable to apply the change");
+            return false;
+        }
+        queueKeep("", "", settings.driveBackups);
+    }
     list_.confirmOverwrite = settings_.confirmOverwrite = settings.confirmOverwrite;
     list_.autoCheck = settings_.autoCheck = settings.autoCheck;
     saveGames();
@@ -943,6 +981,7 @@ void DriveModel::run() {
             case Job::Kind::Check: runCheck(job); break;
             case Job::Kind::Sync: runSync(job); break;
             case Job::Kind::Trash: runTrash(job); break;
+            case Job::Kind::Keep: runKeep(job); break;
         }
         progress("", 0, 0);
         {
@@ -1379,7 +1418,7 @@ bool DriveModel::pushOne(const GameTask& task, cloud::Snapshot& snap, Outcome& o
         return static_cast<size_t>(file.gcount());
     };
     const std::string label = trf("Sending to Google Drive: {0}", task.name);
-    if (!store_->putSave(snap, task.key, task.meta, info, read, task.keep, err,
+    if (!store_->putSave(snap, task.key, task.meta, info, read, err,
                          [&](uint64_t done, uint64_t total) { progress(label, done, total); })) {
         return false;
     }
@@ -1494,6 +1533,21 @@ void DriveModel::runTrash(const Job& job) {
         if (!ok) addLog("Google Drive · " + err);
         finishGame(id, ok, ok ? std::string() : trf("Google Drive: {0}", err));
         transfers_--;
+    });
+}
+
+void DriveModel::runKeep(const Job& job) {
+    progress(tr("Saving the setting on Google Drive"), 0, 0);
+    auto snap = std::make_shared<cloud::Snapshot>();
+    std::string err;
+    const bool scanned = store_->scan(*snap, err);
+    const bool ok = scanned && store_->setKeep(*snap, job.key, job.keep, err);
+    if (drive_->cancelled()) err.clear();
+    post([this, scanned, ok, err, id = job.id, snap = std::shared_ptr<const cloud::Snapshot>(snap)] {
+        // Relue : montre ce qui est vraiment enregistré (l'ancienne valeur si cela a échoué).
+        applyScan(scanned, scanned ? snap : nullptr, scanned ? std::string() : err);
+        if (!ok && !err.empty()) addLog("Google Drive · " + err);
+        if (!id.empty()) finishGame(id, ok, ok || err.empty() ? std::string() : trf("Google Drive: {0}", err));
     });
 }
 

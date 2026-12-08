@@ -1352,24 +1352,53 @@ void Screens::pageGame(const GameInfo& g) {
     if ((!cloud() || (cloudSw && !driveOnly)) && listRow("##icon", tr("Icon"), iconSourceText(g.iconSource), col::kValue, editable)) {
         push(PageKind::IconChoice, Purpose::Value, tr("Game icon"), id);
     }
-    // Copies de sécurité de ce jeu : la plus ancienne part quand le nombre est atteint.
-    if (!driveOnly &&
-        listRow("##keep", tr("Backups to keep"), g.backupsKeep < 0 ? std::string(tr("Default")) : backupsLabel(g.backupsKeep),
-                col::kValue, editable)) {
-        static const int kValues[] = {-1, 0, 1, 3, 5, 10, 20, 50};
-        const std::string defaultText = cloudSw  ? tr("The number chosen in Settings, on this Switch and on Google Drive")
-                                        : cloud() ? tr("The number chosen in Settings, on the PC and on Google Drive")
-                                                  : tr("The number chosen in Settings, on the PC and on the Switch");
+    // Copies de sécurité de ce jeu : la plus ancienne part quand le nombre est atteint. Mode
+    // Google Drive : celles de cet appareil, puis les anciennes versions gardées sur le Drive.
+    static const int kGameKeep[] = {-1, 0, 1, 3, 5, 10, 20, 50};
+    const auto keepOptions = [](int value, const std::string& defaultText, int& current) {
         std::vector<std::pair<std::string, std::string>> options;
-        int current = -1;
-        for (int v : kValues) {
+        for (int v : kGameKeep) {
             options.push_back(v < 0 ? std::make_pair(std::string(tr("Default")), defaultText) : backupsOption(v));
-            if (v == std::max(-1, g.backupsKeep)) current = static_cast<int>(options.size()) - 1;
+            if (v == std::max(-1, value)) current = static_cast<int>(options.size()) - 1;
         }
-        chooseOption(trf("Backups to keep: {0}", g.name), std::move(options), current, [this, id](int i) {
-            std::string err;
-            if (!model_.updateGame(id, "backups", {std::to_string(kValues[i])}, err)) showError(err);
-        });
+        return options;
+    };
+    const std::string keepLabel = cloudSw ? tr("Backups on this Switch (SD card)")
+                                  : cloud() ? tr("Backups on this PC")
+                                            : tr("Backups to keep");
+    if (!driveOnly &&
+        listRow("##keep", keepLabel, g.backupsKeep < 0 ? std::string(tr("Default")) : backupsLabel(g.backupsKeep),
+                col::kValue, editable)) {
+        const std::string defaultText = cloudSw  ? tr("The number chosen in Settings for this Switch")
+                                        : cloud() ? tr("The number chosen in Settings for this PC")
+                                                  : tr("The number chosen in Settings, on the PC and on the Switch");
+        int current = -1;
+        auto options = keepOptions(g.backupsKeep, defaultText, current);
+        chooseOption(cloud() ? keepLabel + " · " + g.name : trf("Backups to keep: {0}", g.name), std::move(options),
+                     current, [this, id](int i) {
+                         std::string err;
+                         if (!model_.updateGame(id, "backups", {std::to_string(kGameKeep[i])}, err)) showError(err);
+                     });
+    }
+    // Réglage enregistré sur le Drive : le même pour ce jeu sur tous les appareils.
+    if (cloud()) {
+        const bool known = g.swKnown && g.swExists;
+        const std::string value = !known ? std::string("—")
+                                  : g.driveKeep < 0 ? std::string(tr("Default"))
+                                                    : backupsLabel(g.driveKeep);
+        if (listRowSub("##drivekeep", tr("Backups on Google Drive"), tr("The same on all your devices"), value,
+                       col::kValue, known && online && g.pending == 0)) {
+            int current = -1;
+            auto options = keepOptions(
+                g.driveKeep, tr("The number chosen in Settings for Google Drive, the same on all your devices"), current);
+            chooseOption(std::string(tr("Backups on Google Drive")) + " · " + g.name, std::move(options), current,
+                         [this, id](int i) {
+                             std::string err;
+                             if (!model_.updateGame(id, "drive-backups", {std::to_string(kGameKeep[i])}, err)) {
+                                 showError(err);
+                             }
+                         });
+        }
     }
     if (platform_.hasFileDialogs() && !g.pcDir.empty()) {
         if (listRow("##openpc", tr("Open PC folder"), "", col::kValue)) {
@@ -1571,8 +1600,9 @@ void Screens::pageSettings() {
         next.autoCheck = !next.autoCheck;
         apply(next);
     }
-    // Switch en mode Google Drive : pas de PC ; le nombre de copies est réglé plus bas (« Cette Switch »).
-    if (!cloudSw && listRow("##keep", cloud() ? tr("Backups to keep (PC and Google Drive)") : tr("Backups to keep (PC)"), backupsLabel(s.backupsToKeep), col::kValue, online)) {
+    // Switch en mode Google Drive : pas de PC ; les nombres de copies sont réglés plus bas (« Cette Switch »).
+    const std::string keepLabel = cloud() ? tr("Backups on this PC") : tr("Backups to keep (PC)");
+    if (!cloudSw && listRow("##keep", keepLabel, backupsLabel(s.backupsToKeep), col::kValue, online)) {
         static const int kValues[] = {0, 3, 5, 10, 20, 50};
         std::vector<std::pair<std::string, std::string>> options;
         int current = -1;
@@ -1580,12 +1610,13 @@ void Screens::pageSettings() {
             options.push_back(backupsOption(v));
             if (v == s.backupsToKeep) current = static_cast<int>(options.size()) - 1;
         }
-        chooseOption(cloud() ? tr("Backups to keep (PC and Google Drive)") : tr("Backups to keep (PC)"), std::move(options), current, [this, apply](int i) {
+        chooseOption(keepLabel, std::move(options), current, [this, apply](int i) {
             model::Settings next = model_.settings();
             next.backupsToKeep = kValues[i];
             apply(next);
         });
     }
+    if (!cloudSw) driveBackupsRow();
 
     if (!cloudSw) sectionTitle("PC");
     if (!cloudSw && listRow("##pcname", tr("PC name"), s.pcName, col::kValue, online)) {
@@ -1675,6 +1706,29 @@ void Screens::chooseOption(const std::string& title, std::vector<std::pair<std::
     p.options = std::move(options);
     p.current = current;
     p.onPick = std::move(onPick);
+}
+
+void Screens::driveBackupsRow() {
+    if (!cloud()) return;
+    const int n = model_.settings().driveBackups;  // -1 : Drive pas encore lu
+    const std::string title = tr("Backups on Google Drive");
+    if (!listRowSub("##drivekeep", title, tr("The same on all your devices"), n < 0 ? std::string("—") : backupsLabel(n),
+                    col::kValue, n >= 0 && model_.online())) {
+        return;
+    }
+    static const int kValues[] = {0, 1, 3, 5, 10, 20, 50};
+    std::vector<std::pair<std::string, std::string>> options;
+    int current = -1;
+    for (int v : kValues) {
+        options.push_back(backupsOption(v));
+        if (v == n) current = static_cast<int>(options.size()) - 1;
+    }
+    chooseOption(title, std::move(options), current, [this](int i) {
+        model::Settings next = model_.settings();
+        next.driveBackups = kValues[i];
+        std::string err;
+        if (!model_.setSettings(next, err)) showError(err);
+    });
 }
 
 void Screens::pageOptions(Page& p) {
@@ -2207,13 +2261,14 @@ void Screens::pageIconChoice(Page& p) {
 std::string Screens::backupNote(bool onPc, const GameInfo* g) const {
     // Copies gardées là où la save est remplacée : nombre propre au jeu, sinon réglage général
     // (celui de la Switch n'est connu que sur elle).
+    if (cloud() && !onPc) {  // Google Drive : l'ancienne save y reste comme ancienne version (réglage du Drive)
+        const int driveKeep = g && g->driveKeep >= 0 ? g->driveKeep : model_.settings().driveBackups;
+        return driveKeep == 0 ? tr("Backups are turned off: the old save data on Google Drive will not be kept.")
+                              : tr("The old save data is kept as an old version on Google Drive.");
+    }
     const int keep = g && g->backupsKeep >= 0 ? g->backupsKeep
                      : onPc || cloud()        ? model_.settings().backupsToKeep
                                               : (sw() ? localBackups_ : -1);
-    if (cloud() && !onPc) {  // Google Drive : l'ancienne save y reste comme ancienne version
-        return keep == 0 ? tr("Backups are turned off: the old save data on Google Drive will not be kept.")
-                         : tr("The old save data is kept as an old version on Google Drive.");
-    }
     if (keep < 0) return tr("The old save data is kept as a backup on the Switch, unless backups are turned off there.");
     // Switch en mode Google Drive : la save remplacée « ici » est celle de cette Switch.
     const bool pcSide = onPc && !(cloud() && sw());

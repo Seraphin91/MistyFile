@@ -54,6 +54,12 @@ std::string prop(const google::File& f, const char* key) {
     return it == f.props.end() ? std::string() : it->second;
 }
 
+// Nombre de copies venu du Drive : 0 à kMaxDriveKeep, sinon -1 (pas choisi, ou illisible).
+int keepProp(const google::File& f) {
+    uint64_t n = 0;
+    return toNumber(prop(f, "keep"), n) && n <= static_cast<uint64_t>(kMaxDriveKeep) ? static_cast<int>(n) : -1;
+}
+
 bool parseSave(const google::File& f, SaveFile& out) {
     SaveFile s;
     s.id = f.id;
@@ -184,6 +190,12 @@ const RemoteGame* Snapshot::find(const std::string& key) const {
     return it == games.end() ? nullptr : &it->second;
 }
 
+int Snapshot::keepFor(const std::string& key) const {
+    const RemoteGame* g = key.empty() ? nullptr : find(key);
+    if (g && g->keep >= 0) return g->keep;
+    return keep >= 0 ? keep : kDefaultDriveKeep;
+}
+
 namespace {
 
 // Range les fichiers marqués par MistyFile : dossier racine, dossier de chaque jeu, saves.
@@ -198,6 +210,7 @@ void collect(const std::vector<google::File>& files, Snapshot& snap) {
         if (type == "root" && f.folder) {
             if (snap.rootId.empty() || f.created < rootCreated) {
                 snap.rootId = f.id;
+                snap.keep = keepProp(f);
                 rootCreated = f.created;
             }
             continue;
@@ -222,6 +235,7 @@ void collect(const std::vector<google::File>& files, Snapshot& snap) {
             g.folderParent = f.parent;
             g.description = f.description;
             g.hasMeta = metaFromJson(f.description, g.meta);
+            g.keep = keepProp(f);
         } else if ((type == "save" || type == "old") && !f.folder) {
             SaveFile s;
             if (parseSave(f, s)) saves[key].push_back(std::move(s));
@@ -254,6 +268,11 @@ void collect(const std::vector<google::File>& files, Snapshot& snap) {
 
 // Tout ce qui porte la clé d'un jeu (clé vérifiée : 64 caractères hexadécimaux).
 std::string keyQuery(const std::string& key) { return "appProperties has { key='key' and value='" + key + "' }"; }
+// Le même, avec les dossiers MistyFile (réglage général des copies) et MistyFile/switch.
+std::string keyAndRootQuery(const std::string& key) {
+    const std::string mf = " or appProperties has { key='" + std::string(kProp) + "' and value='";
+    return keyQuery(key) + mf + "root' }" + mf + "platform' }";
+}
 
 }  // namespace
 
@@ -325,7 +344,7 @@ bool Store::ensureFolder(Snapshot& snap, RemoteGame& game, const GameMeta& meta,
 }
 
 bool Store::putSave(Snapshot& snap, const std::string& key, const GameMeta& meta, SaveFile info,
-                    const google::Drive::ReadAt& read, int keep, std::string& err, const Progress& progress) {
+                    const google::Drive::ReadAt& read, std::string& err, const Progress& progress) {
     if (!validKey(key)) {
         err = tr("Unknown game");
         return false;
@@ -336,11 +355,17 @@ bool Store::putSave(Snapshot& snap, const std::string& key, const GameMeta& meta
     // Un autre appareil a pu envoyer depuis la lecture du Drive (pendant la compression, par
     // exemple) : ce jeu est relu juste avant. Si sa save a changé, rien n'est envoyé, et snap
     // montre le nouvel état (souvent un conflit) au lieu de passer devant sans prévenir.
+    // Le réglage des copies est relu en même temps (changé ailleurs entre-temps, peut-être).
     std::vector<google::File> files;
-    if (!drive_.list(keyQuery(key), files, err)) return false;
+    if (!drive_.list(keyAndRootQuery(key), files, err)) return false;
     Snapshot fresh;
     collect(files, fresh);
+    if (!fresh.rootId.empty()) snap.keep = fresh.keep;
+    // Dossiers créés entre-temps par un autre appareil : repris au lieu d'en créer d'autres.
+    if (snap.rootId.empty()) snap.rootId = fresh.rootId;
+    if (snap.switchId.empty()) snap.switchId = fresh.switchId;
     const RemoteGame* now = fresh.find(key);
+    game.keep = now ? now->keep : -1;
     const std::string nowId = now && now->hasSave ? now->save.id : std::string();
     if (nowId != (game.hasSave ? game.save.id : std::string())) {
         if (now) {
@@ -383,7 +408,7 @@ bool Store::putSave(Snapshot& snap, const std::string& key, const GameMeta& meta
     game.save = std::move(info);
     game.hasSave = true;
     game.older.clear();
-    const size_t limit = static_cast<size_t>(std::max(0, keep));
+    const size_t limit = static_cast<size_t>(snap.keepFor(key));
     for (size_t i = 0; i < previous.size(); ++i) {
         SaveFile& s = previous[i];
         std::string ignored;
@@ -397,6 +422,34 @@ bool Store::putSave(Snapshot& snap, const std::string& key, const GameMeta& meta
         } else if (!drive_.remove(s.id, ignored)) {
             game.older.push_back(s);
         }
+    }
+    return true;
+}
+
+bool Store::setKeep(Snapshot& snap, const std::string& key, int keep, std::string& err) {
+    const bool general = key.empty();
+    if (keep < (general ? 0 : -1) || keep > kMaxDriveKeep) {
+        err = tr("Invalid number of backups (0 to 100)");
+        return false;
+    }
+    std::string id;
+    if (general) {
+        if (!ensureRoot(snap, err)) return false;
+        id = snap.rootId;
+    } else {
+        auto it = snap.games.find(key);
+        if (!validKey(key) || it == snap.games.end() || it->second.folderId.empty()) {
+            err = tr("This game is not on Google Drive yet.");
+            return false;
+        }
+        id = it->second.folderId;
+    }
+    google::File file;
+    if (!drive_.update(id, "", nullptr, {{"keep", std::to_string(keep)}}, file, err)) return false;
+    if (general) {
+        snap.keep = keep;
+    } else {
+        snap.games[key].keep = keep;
     }
     return true;
 }

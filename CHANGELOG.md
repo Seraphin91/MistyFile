@@ -2,6 +2,24 @@
 
 Les numéros suivent le [versionnage sémantique](https://semver.org/lang/fr/). Le PC et la Switch doivent toujours avoir la même version.
 
+## [0.9.0] - 2026-12-08
+
+### Fonctionnalités
+- **Copies de sécurité du mode Google Drive en deux réglages séparés**, dans les Paramètres et dans la page de chaque jeu :
+  - **« Copies sur cette Switch (carte SD) »** sur la Switch, **« Copies sur ce PC »** sur le PC : les copies gardées sur l'appareil avant chaque réception, propres à chaque appareil ;
+  - **« Copies sur Google Drive »**, juste en dessous : les anciennes versions gardées sur le Drive avant chaque envoi. Ce réglage est **enregistré sur le Drive** : c'est le même sur la Switch et sur tous vos PC. Le changer sur un appareil le change partout (visible sur les autres après **Actualiser**).
+- Un nombre propre à un jeu est possible pour chacun des deux, aussi pour un jeu seulement sur Google Drive.
+- Sur le Drive, 10 anciennes versions sont gardées par défaut. Un nouveau nombre s'applique au prochain envoi (rien n'est supprimé tout de suite).
+
+### Changements
+- Avant, en mode Google Drive, un seul nombre réglait les copies de l'appareil et celles du Drive. Les copies de l'appareil gardent votre réglage ; celles du Drive repartent de 10 (à changer une fois, sur n'importe quel appareil).
+- Le mode Réseau local ne change pas.
+
+### Sécurité et fiabilité
+- Nombre de copies lu sur le Drive vérifié (0 à 100, sinon ignoré), et relu juste avant chaque envoi, avec l'état du jeu : un changement fait sur un autre appareil compte aussitôt.
+- Deux appareils qui commencent en même temps sur un Drive vide ne créent plus les dossiers `MistyFile` et `switch` en double.
+- Images JPEG : un fichier qui répète une partie de l'image est refusé, ce qui borne le travail du décodeur face à un fichier piégé.
+
 ## [0.8.1] - 2026-12-08
 
 ### Corrections

@@ -139,7 +139,16 @@ Le mode **Google Drive** de l'écran d'accueil range vos sauvegardes dans un dos
 
 **Deux listes séparées** : le mode Réseau local et le mode Google Drive ont chacun leur liste de jeux et leurs réglages de synchronisation. Ajouter, modifier ou retirer un jeu dans un mode ne change jamais l'autre. Retirer un jeu d'une liste ne supprime aucune sauvegarde ; en mode Google Drive, MistyFile propose aussi **Effacer aussi de Google Drive** (pour tous vos appareils).
 
-Sur le Drive, chaque jeu a son dossier : la sauvegarde actuelle et ses anciennes versions, autant que le réglage « Copies de sécurité à garder », et son image (`icon.png`). « Supprimer de Google Drive » met le jeu dans la corbeille du Drive (récupérable pendant 30 jours).
+Sur le Drive, chaque jeu a son dossier : la sauvegarde actuelle et ses anciennes versions, et son image (`icon.png`). « Supprimer de Google Drive » met le jeu dans la corbeille du Drive (récupérable pendant 30 jours).
+
+**Copies de sécurité en mode Google Drive** : deux réglages séparés, dans les Paramètres et dans la page de chaque jeu.
+
+| Réglage | Où sont les copies | Partagé ? |
+|---|---|---|
+| « Copies sur cette Switch (carte SD) » / « Copies sur ce PC » | sur l'appareil, avant chaque réception | non : propre à chaque appareil |
+| « Copies sur Google Drive » | anciennes versions sur le Drive, avant chaque envoi | **oui** : enregistré sur le Drive, le même sur la Switch et sur tous vos PC (10 par défaut) |
+
+Changer « Copies sur Google Drive » sur un appareil le change partout (visible sur les autres après **Actualiser**). Un nouveau nombre s'applique au prochain envoi.
 
 **Images des jeux** : la Switch fait l'image de chaque jeu dès son ajout, comme en mode Réseau local (icône du jeu, d'un forwarder du même nom ou d'un `.nro` rangé avec la save), ou celle que vous choisissez (ligne « Icône » de la page du jeu). Elle part sur le Drive avec la sauvegarde, puis s'affiche sur vos PC après leur actualisation. Chaque appareil garde sa copie (la Switch sur la carte SD, 64 Ko au plus par jeu ; le PC dans `drive_icons`) : les images restent affichées hors ligne, même si le Drive ne les a plus. Une image choisie sur le PC (mode Réseau local, même emplacement) remplace aussi celle du Drive.
 

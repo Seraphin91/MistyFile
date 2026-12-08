@@ -64,7 +64,8 @@ public:
     void activate();
     bool transferring() const { return transfers_ > 0; }  // envoi ou réception en cours / en attente
     bool active() const;                                   // quelque chose avance
-    // Copies gardées par jeu sur la Switch et anciennes versions sur le Drive (réglage général).
+    // Copies de sécurité gardées sur cette Switch (réglage général). Celles du Drive : réglage
+    // partagé, enregistré sur le Drive (setSettings, driveBackups).
     void setBackupsToKeep(int n);
     // Journal de l'app.
     void setLog(std::function<void(const std::string&)> fn) { log_ = std::move(fn); }
@@ -95,7 +96,9 @@ public:
     void check(const std::string& id) override;
     void checkAll() override;
     std::string addGame(const model::NewGame& game, std::string& err) override;
-    // key : "name" [nom], "backups" [nombre], "add" [] (jeu seulement sur le Drive : ajouté à cette Switch),
+    // key : "name" [nom], "backups" [nombre] (copies sur cette Switch), "drive-backups" [nombre] (anciennes
+    // versions sur le Drive, pour tous les appareils ; aussi pour un jeu seulement sur le Drive),
+    // "add" [] (jeu seulement sur le Drive : ajouté à cette Switch),
     // "remove-drive" [] (retiré de la liste et mis dans la corbeille du Drive)
     bool updateGame(const std::string& id, const std::string& key, const std::vector<std::string>& values,
                     std::string& err) override;
@@ -118,18 +121,18 @@ private:
         agent::Location loc;
         std::string key;
         std::string reference;
-        int keep = 0;
         cloud::GameMeta meta;
         std::string iconSource;  // voir cloud::ListGame
         bool iconSend = false;
     };
     struct Job {
-        enum class Kind { SignIn, SignOut, Check, Sync, Trash };
+        enum class Kind { SignIn, SignOut, Check, Sync, Trash, Keep };
         Kind kind = Kind::Check;
         std::vector<GameTask> games;
         model::SyncMode mode = model::SyncMode::Smart;
-        std::string key;     // Trash : jeu sur le Drive
-        std::string id;      // Trash : son identifiant dans la liste
+        std::string key;     // Trash, Keep : jeu sur le Drive (Keep : "" pour le réglage général)
+        std::string id;      // Trash, Keep : son identifiant dans la liste (Keep : "" pour le réglage général)
+        int keep = -1;       // Keep : anciennes versions à garder sur le Drive
         std::string device;  // nom de la console, écrit avec les saves envoyées
         unsigned gen = 0;    // SignIn : numéro de la tentative
         std::string token;   // SignOut : autorisation précise à annuler ("" : celle du compte)
@@ -162,6 +165,7 @@ private:
     std::string newId() const;
     std::string driveOnlyKey(const std::string& id) const;
     void applyScan(bool ok, std::shared_ptr<const cloud::Snapshot> snap, const std::string& err);
+    void queueKeep(const std::string& key, const std::string& id, int keep);
     void applyOutcome(const GameTask& task, const Outcome& out);
     void finishGame(const std::string& id, bool ok, const std::string& message);
     void recordDrive(const std::string& id, const std::string& hash, const std::string& from);
@@ -181,6 +185,7 @@ private:
     void runCheck(const Job& job);
     void runSync(const Job& job);
     void runTrash(const Job& job);
+    void runKeep(const Job& job);
     bool syncIcons(const Job& job, cloud::Snapshot& snap);  // true : image mise sur le Drive
     bool makeIcon(const GameTask& task, std::string& png);
     bool describe(const agent::Location& loc, agent::SaveInfo& info, std::string& err);

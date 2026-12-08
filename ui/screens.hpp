@@ -117,6 +117,10 @@ public:
     void setCloud(bool cloud) { cloud_ = cloud; }
     bool isCloud() const { return cloud_; }
 
+    // Mode Google Drive, page "Paramètres" : anciennes versions gardées sur le Drive, réglage
+    // partagé par tous les appareils (sous celui de l'appareil ; la Switch l'appelle elle-même).
+    void driveBackupsRow();
+
     // Dessine tout dans la fenêtre plein écran de l'app.
     void draw();
 

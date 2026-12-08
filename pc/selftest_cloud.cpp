@@ -615,7 +615,7 @@ void testStore(const Check& check, bool wire) {
     std::string err;
     CHECK(store.scan(snap, err) && snap.rootId.empty() && snap.games.empty(), "Drive vide", err);
 
-    auto put = [&](const std::string& content, const std::string& hashChar, int keep) {
+    auto put = [&](const std::string& content, const std::string& hashChar) {
         cloud::SaveFile info;
         info.hash = std::string(64, hashChar[0]);
         info.zipSize = content.size();
@@ -624,14 +624,40 @@ void testStore(const Check& check, bool wire) {
         info.date = "08/12/2026 12:00";
         info.from = "pc";
         info.device = "PC de test";
-        return store.putSave(snap, key, meta, info, readString(content), keep, err);
+        return store.putSave(snap, key, meta, info, readString(content), err);
     };
     const std::string c1 = "contenu 1";
-    CHECK(put(c1, "a", 2) && g.count("root") == 1 && g.count("game") == 1 && g.count("save") == 1,
+    CHECK(snap.keepFor(key) == cloud::kDefaultDriveKeep && snap.keepFor("") == cloud::kDefaultDriveKeep,
+          "copies sur le Drive : 10 par defaut");
+    CHECK(put(c1, "a") && g.count("root") == 1 && g.count("game") == 1 && g.count("save") == 1,
           "premier envoi : dossier MistyFile, dossier du jeu, save", err);
     CHECK(g.count("platform") == 1 && g.find("platform")[0].name == "switch" &&
               g.find("platform")[0].parent == g.find("root")[0].id && g.find("game")[0].parent == g.find("platform")[0].id,
           "rangement MistyFile/switch/<jeu>");
+    {
+        // Un autre appareil a lu le Drive vide avant ce premier envoi : il reprend les dossiers
+        // MistyFile et switch créés entre-temps au lieu d'en créer d'autres.
+        cloud::Snapshot stale;
+        cloud::GameMeta otherMeta = meta;
+        otherMeta.name = "Autre jeu";
+        otherMeta.loc = sdLoc("sdmc:/switch/autrejeu/saves");
+        const std::string otherKey = cloud::gameKey(otherMeta.loc);
+        cloud::SaveFile info;
+        info.hash = std::string(64, '3');
+        info.zipSize = 5;
+        info.files = 1;
+        info.bytes = 5;
+        info.from = "switch";
+        CHECK(store.putSave(stale, otherKey, otherMeta, info, readString("autre"), err) && g.count("root") == 1 &&
+                  g.count("platform") == 1 && g.find("game", otherKey).size() == 1 &&
+                  g.find("game", otherKey)[0].parent == g.find("platform")[0].id,
+              "envoi d'un appareil au Drive deja lu : dossiers MistyFile et switch repris, pas en double", err);
+        std::lock_guard<std::mutex> lock(g.m);
+        for (auto& [id, f] : g.files) {
+            auto k = f.props.find("key");
+            if (k != f.props.end() && k->second == otherKey) f.trashed = true;
+        }
+    }
     {
         const std::string oldKey = cloud::gameKey(sdLoc("sdmc:/switch/ancien/saves"));
         const std::string old = g.add({"", "Ancien", g.find("root")[0].id, kFolderMime, "", "", {{"mf", "game"}, {"key", oldKey}}, ""});
@@ -651,25 +677,54 @@ void testStore(const Check& check, bool wire) {
               fresh.find(key)->save.bytes == 1234 && fresh.find(key)->save.device == "PC de test" &&
               fresh.find(key)->hasMeta,
           "relu en une seule liste : empreinte, fichiers, taille, appareil", err);
-    CHECK(put("contenu 2", "b", 2) && g.count("save") == 1 && g.count("old") == 1,
+    CHECK(!store.setKeep(snap, "", -1, err) && !store.setKeep(snap, "", cloud::kMaxDriveKeep + 1, err) &&
+              !store.setKeep(snap, key, -2, err) && !store.setKeep(snap, std::string(64, '9'), 3, err) &&
+              !store.setKeep(snap, "../x", 3, err),
+          "copies sur le Drive : valeurs et jeux inconnus refuses");
+    CHECK(store.setKeep(snap, "", 2, err) && g.find("root")[0].props["keep"] == "2" && snap.keepFor(key) == 2,
+          "copies sur le Drive : reglage general enregistre sur le dossier MistyFile", err);
+    CHECK(put("contenu 2", "b") && g.count("save") == 1 && g.count("old") == 1,
           "deuxieme envoi : l'ancienne save devient une ancienne version");
     const auto olds = g.find("old");
     CHECK(!olds.empty() && olds[0].name.find(cloud::fileName(meta.name) + " (2026-") == 0 && olds[0].content == c1,
           "ancienne version nommee avec sa date (" + (olds.empty() ? std::string() : olds[0].name) + ")");
-    CHECK(put("contenu 3", "c", 2) && put("contenu 4", "d", 2) && g.count("save") == 1 && g.count("old") == 2,
+    CHECK(put("contenu 3", "c") && put("contenu 4", "d") && g.count("save") == 1 && g.count("old") == 2,
           "au-dela du nombre de copies, la plus ancienne est supprimee");
-    CHECK(put("contenu 5", "e", 0) && g.count("save") == 1 && g.count("old") == 0, "copies desactivees : aucune gardee");
+    {
+        // Réglage changé par un autre appareil : relu juste avant l'envoi.
+        cloud::Snapshot other;
+        CHECK(store.scan(other, err) && other.keep == 2 && other.find(key) && other.find(key)->keep == -1 &&
+                  store.setKeep(other, "", 1, err) && store.setKeep(other, key, 3, err) &&
+                  g.find("game")[0].props["keep"] == "3",
+              "copies sur le Drive : reglages lus et changes par un autre appareil", err);
+        CHECK(store.setKeep(other, key, -1, err) && put("contenu 4b", "f") && snap.keep == 1 &&
+                  g.count("old") == 1,
+              "copies sur le Drive : le nouveau reglage de l'autre appareil s'applique a l'envoi suivant");
+        CHECK(store.setKeep(other, key, 0, err) && store.scan(other, err) && other.keepFor(key) == 0 &&
+                  other.keepFor("") == 1,
+              "copies sur le Drive : nombre propre au jeu prioritaire", err);
+        const std::string rootId = g.find("root")[0].id;
+        auto setRootKeep = [&](const char* value) {
+            std::lock_guard<std::mutex> lock(g.m);
+            g.files[rootId].props["keep"] = value;
+        };
+        setRootKeep("500");
+        cloud::Snapshot bad;
+        CHECK(store.scan(bad, err) && bad.keep == -1, "copies sur le Drive : valeur douteuse ignoree");
+        setRootKeep("1");
+    }
+    CHECK(put("contenu 5", "e") && g.count("save") == 1 && g.count("old") == 0, "copies desactivees : aucune gardee");
 
     // Un autre appareil envoie entre la lecture du Drive et l'envoi : rien n'est écrasé.
     const std::string folderId = g.find("game")[0].id;
     g.add({"", "autre.zip", folderId, "application/zip", "", "",
            {{"mf", "save"}, {"key", key}, {"hash", std::string(64, 'f')}, {"from", "pc"}, {"dev", "Autre PC"}, {"files", "1"}, {"bytes", "5"}}, "autre"});
     const int uploadsBefore = g.uploads;
-    CHECK(!put("contenu 6", "6", 2) && err.find("another device") != std::string::npos && g.uploads == uploadsBefore,
+    CHECK(!put("contenu 6", "6") && err.find("another device") != std::string::npos && g.uploads == uploadsBefore,
           "envoi simultane d'un autre appareil : rien n'est envoye (" + err + ")");
     CHECK(snap.find(key) && snap.find(key)->save.hash == std::string(64, 'f'),
           "l'etat montre aussitot la save de l'autre appareil");
-    CHECK(put("contenu 7", "7", 2) && store.scan(fresh, err) && fresh.find(key)->save.hash == std::string(64, '7'),
+    CHECK(put("contenu 7", "7") && store.scan(fresh, err) && fresh.find(key)->save.hash == std::string(64, '7'),
           "apres relecture, l'envoi passe");
 
     // Deux dossiers pour le même jeu (créés en même temps) : le plus ancien compte.
@@ -682,7 +737,7 @@ void testStore(const Check& check, bool wire) {
         g.files[folderId].name = "Renomme a la main";
     }
     CHECK(store.scan(snap, err) && snap.find(key)->folderId == folderId, "dossier renomme : retrouve par sa cle");
-    CHECK(put("contenu 8", "8", 2) && g.files[folderId].name == cloud::fileName(meta.name),
+    CHECK(put("contenu 8", "8") && g.files[folderId].name == cloud::fileName(meta.name),
           "au prochain envoi, le dossier reprend le nom du jeu");
 
     // Fiche abîmée : le jeu est vu, mais sans fiche.
@@ -834,7 +889,7 @@ struct OtherDevice {
         info.date = "08/12/2026 12:00";
         info.from = "pc";
         info.device = "Autre PC";
-        return store.putSave(snap, cloud::gameKey(loc), meta, info, readString(zip), 5, err);
+        return store.putSave(snap, cloud::gameKey(loc), meta, info, readString(zip), err);
     }
 };
 

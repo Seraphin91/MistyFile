@@ -319,7 +319,7 @@ void runPc(const fs::path& work) {
     {
         // Accueil (choix du mode). Le mode Google Drive du PC : voir runPcDrive.
         ui::Home home(platform);
-        home.setVersion("0.8.1");
+        home.setVersion("0.9.0");
         home.focus(ui::AppMode::Local);
         ui::AppMode chosen = ui::AppMode::Cloud;
         bool picked = false;
@@ -333,7 +333,7 @@ void runPc(const fs::path& work) {
     }
     {
         ui::Screens screens(controller, platform);
-        screens.setVersion("0.8.1");
+        screens.setVersion("0.9.0");
         bool wentHome = false;
         screens.setHomeHandler([&wentHome] { wentHome = true; });
         auto frames = [&](int n) {
@@ -402,7 +402,7 @@ void runPc(const fs::path& work) {
         writeFile(ao.dataDir / "config.ini", "[app]\npc_name=Mon PC\n");
         check(alone.start(ao, err), "PC seul " + err);
         ui::Screens screens(alone, platform);
-        screens.setVersion("0.8.1");
+        screens.setVersion("0.9.0");
         ui::FirewallNotice notice = ui::FirewallNotice::Blocked;
         ui::FirewallAction action = ui::FirewallAction::None;
         screens.setOfflineHelp([&] {
@@ -597,7 +597,7 @@ void runPcDrive(const fs::path& work) {
     std::vector<std::string> copied;  // presse-papiers simulé (le vrai reste intact)
     ui::Screens screens(me.cloud, platform);
     screens.setCloud(true);
-    screens.setVersion("0.8.1");
+    screens.setVersion("0.9.0");
     screens.setExtras({{"google", N_("Google account"), ui::Glyph::Cloud,
                         [&] {
                             ui::drawGooglePage(
@@ -773,6 +773,7 @@ void runPcDrive(const fs::path& work) {
             canvas.press(ImGuiKey_GamepadDpadDown);
             frames(4);
         }
+        canvas.save("pc_drive_jeu_reglages" + suffix);  // copies sur ce PC, puis sur Google Drive
         canvas.press(ImGuiKey_GamepadFaceDown);  // dernière ligne : « Retirer ce jeu de la liste »
         frames(4);
         check(screens.dialogOpen(), std::string("Drive : retrait d'un jeu, trois choix affiches (") + lang + ")");
@@ -934,7 +935,7 @@ void runSwitch(const fs::path& work) {
     SimHost host(backend, canvas);
     remote::SwitchAppOptions so;
     so.ports = ports;
-    so.version = "0.8.1";
+    so.version = "0.9.0";
 
     // 1er lancement : aucun PC associé. L'app demande l'adresse IP du PC, le PC affiche un
     // code, on le tape sur la Switch (une faute de frappe d'abord), et c'est connecté.
@@ -1793,7 +1794,7 @@ void runSwitchDrive(const fs::path& work) {
     host.files["settings.txt"] = "mode=cloud\n";
     remote::SwitchAppOptions so;
     so.ports = proto::Ports::fromBase(47950);
-    so.version = "0.8.1";
+    so.version = "0.9.0";
     so.autoConnect = false;
     so.http = google;
     so.googleClient = pc::testing::kTestClient;
@@ -1972,6 +1973,11 @@ void runSwitchDrive(const fs::path& work) {
         screens.select("settings");
         frames(4);
         canvas.save("switch_drive_parametres" + suffix);
+        screens.select("settings", true);
+        frames(4);
+        tap(ImGuiKey_GamepadDpadDown, 15);
+        check(screens.pageAtBottom(), std::string("Drive Switch : bas des parametres (") + lang + ")");
+        canvas.save("switch_drive_parametres_bas" + suffix);  // copies sur la carte SD, puis sur Google Drive
         screens.select("x:google");
         frames(4);
         canvas.save("switch_drive_compte_connecte" + suffix);
@@ -2003,6 +2009,7 @@ void runSwitchDrive(const fs::path& work) {
         screens.select("game:" + pixel, true);
         frames(4);
         tap(ImGuiKey_GamepadDpadDown, 25);
+        canvas.save("switch_drive_jeu_reglages" + suffix);  // copies sur la carte SD, puis sur Google Drive
         tap(ImGuiKey_GamepadFaceDown);
         check(screens.dialogOpen() && screens.dialogTitle().find("Pixel Quest") != std::string::npos,
               std::string("Drive Switch : retrait, trois choix affiches (") + lang + ")");
@@ -2053,6 +2060,48 @@ void runSwitchDrive(const fs::path& work) {
         const ui::IconImage* pcImage = iconNamed(pcSide.cloud, "Dusklight");
         check(pcImage && colorAt(*pcImage, 0.1f, kPixelApp) && google->count("icon") == 4,
               "Drive Switch : le PC recoit l'image choisie sur la Switch (et ne renvoie pas la sienne)");
+    }
+    // --- Copies sur Google Drive : un seul réglage, enregistré sur le Drive, le même sur la Switch
+    // et sur le PC. Les copies de chaque appareil restent réglées à part.
+    {
+        const int pcOwn = pcSide.controller.settings().backupsToKeep;
+        const int swOwn = drive.settings().backupsToKeep;
+        check(pcSide.cloud.settings().driveBackups == cloud::kDefaultDriveKeep &&
+                  drive.settings().driveBackups == cloud::kDefaultDriveKeep,
+              "Drive Switch : copies sur le Drive, 10 par defaut sur la Switch et sur le PC");
+        model::Settings next = pcSide.cloud.settings();
+        next.driveBackups = 3;
+        check(pcSide.cloud.setSettings(next, err) && pcSide.cloud.settings().driveBackups == 3 &&
+                  settleCloud(pcPump, pcSide.cloud) && pcSide.cloud.settings().driveBackups == 3 &&
+                  google->find("root").size() == 1 && google->find("root")[0].props["keep"] == "3",
+              "Drive Switch : le PC regle 3 copies sur le Drive (enregistre sur le Drive) " + err);
+        drive.checkAll();
+        settle();
+        check(drive.settings().driveBackups == 3 && drive.settings().backupsToKeep == swOwn &&
+                  pcSide.controller.settings().backupsToKeep == pcOwn,
+              "Drive Switch : la Switch voit le reglage du PC ; les copies de chaque appareil ne changent pas");
+        check(drive.updateGame(dusk, "drive-backups", {"5"}, err) && settle() && gameNamed(drive, "Dusklight") &&
+                  gameNamed(drive, "Dusklight")->driveKeep == 5 && gameNamed(drive, "Dusklight")->backupsKeep == -1,
+              "Drive Switch : la Switch regle 5 copies sur le Drive pour Dusklight " + err);
+        check(drive.updateGame(starId, "drive-backups", {"1"}, err) && settle() && gameNamed(drive, "Star Garden") &&
+                  gameNamed(drive, "Star Garden")->driveKeep == 1,
+              "Drive Switch : reglable aussi pour un jeu seulement sur le Drive " + err);
+        check(!drive.updateGame(dusk, "drive-backups", {"101"}, err) && !drive.updateGame(dusk, "drive-backups", {"x"}, err),
+              "Drive Switch : nombre de copies douteux refuse");
+        pcSide.cloud.checkAll();
+        settleCloud(pcPump, pcSide.cloud);
+        const model::GameInfo* pcGame = gameNamed(pcSide.cloud, "Dusklight");
+        const model::GameInfo* pcStarGame = gameNamed(pcSide.cloud, "Star Garden");
+        check(pcGame && pcGame->driveKeep == 5 && pcGame->backupsKeep == -1 && pcStarGame && pcStarGame->driveKeep == 1,
+              "Drive Switch : le PC voit les reglages faits sur la Switch");
+        err.clear();
+        check(pcSide.cloud.updateGame(pcStar, "drive-backups", {"-1"}, err) && settleCloud(pcPump, pcSide.cloud) &&
+                  gameNamed(pcSide.cloud, "Star Garden")->driveKeep == -1,
+              "Drive Switch : le PC remet Star Garden au reglage general " + err);
+        drive.checkAll();
+        settle();
+        check(gameNamed(drive, "Star Garden") && gameNamed(drive, "Star Garden")->driveKeep == -1,
+              "Drive Switch : la Switch le voit aussi");
     }
     pcSide.stop();
 

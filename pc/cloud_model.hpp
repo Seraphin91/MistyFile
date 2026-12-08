@@ -88,8 +88,10 @@ public:
     void check(const std::string& id) override;
     void checkAll() override;
     std::string addGame(const model::NewGame& game, std::string& err) override;
-    // key : "name" [nom], "backups" [nombre], "pc" [dossier], "remove-drive" [] (retiré de la liste et
-    // mis dans la corbeille du Drive). Jeu seulement sur le Drive : "pc" l'ajoute.
+    // key : "name" [nom], "backups" [nombre] (copies sur ce PC), "drive-backups" [nombre] (anciennes
+    // versions sur le Drive, pour tous les appareils), "pc" [dossier], "remove-drive" [] (retiré de la
+    // liste et mis dans la corbeille du Drive). Jeu seulement sur le Drive : "pc" l'ajoute,
+    // "drive-backups" possible aussi.
     bool updateGame(const std::string& id, const std::string& key, const std::vector<std::string>& values,
                     std::string& err) override;
     // Jeu de la liste : retiré de la liste. Jeu seulement sur le Drive : mis dans la corbeille du Drive.
@@ -110,7 +112,7 @@ private:
         std::string pcDir;
         std::string key;
         std::string reference;
-        int keep = 0;
+        int keep = 0;  // copies de sécurité sur ce PC
         std::filesystem::path backupDir;
         cloud::GameMeta meta;
         std::shared_ptr<const ui::IconImage> icon;  // image de ce PC à mettre sur le Drive (nullptr : aucune)
@@ -118,12 +120,13 @@ private:
         std::string iconRef;                        // version déjà mise sur le Drive (liste)
     };
     struct Job {
-        enum class Kind { SignIn, SignOut, Check, Sync, Trash };
+        enum class Kind { SignIn, SignOut, Check, Sync, Trash, Keep };
         Kind kind = Kind::Check;
         std::vector<GameTask> games;
         model::SyncMode mode = model::SyncMode::Smart;
-        std::string key;     // Trash : jeu sur le Drive
-        std::string id;      // Trash : son identifiant dans la liste
+        std::string key;     // Trash, Keep : jeu sur le Drive (Keep : "" pour le réglage général)
+        std::string id;      // Trash, Keep : son identifiant dans la liste (Keep : "" pour le réglage général)
+        int keep = -1;       // Keep : anciennes versions à garder sur le Drive
         std::string device;  // nom du PC, écrit avec les saves envoyées
         unsigned gen = 0;    // SignIn : numéro de la tentative
         std::string token;   // SignOut : autorisation précise à annuler ("" : celle du compte)
@@ -157,6 +160,7 @@ private:
     void saveList();
     model::Settings mergedSettings() const;
     void applyScan(bool ok, std::shared_ptr<const cloud::Snapshot> snap, const std::string& err);
+    void queueKeep(const std::string& key, const std::string& id, int keep);
     void applyOutcome(const GameTask& task, const Outcome& out);
     void finishGame(const std::string& id, bool ok, const std::string& message);
     void recordDrive(const std::string& id, const std::string& hash, const std::string& from);
@@ -175,6 +179,7 @@ private:
     void runCheck(const Job& job);
     void runSync(const Job& job);
     void runTrash(const Job& job);
+    void runKeep(const Job& job);
     void syncOne(const GameTask& task, model::SyncMode mode, cloud::Snapshot& snap, Outcome& out);
     bool pushOne(const GameTask& task, cloud::Snapshot& snap, Outcome& out, std::string& err);
     bool pullOne(const GameTask& task, const cloud::SaveFile& save, Outcome& out, std::string& err);

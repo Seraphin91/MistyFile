@@ -1257,6 +1257,14 @@ int main(int argc, char** argv) {
         const size_t sof = progressive.find("\xFF\xC0", 0, 2);
         if (sof != std::string::npos) progressive[sof + 1] = '\xC2';
         check(sof != std::string::npos && !jpeg::decode(progressive, 1024, w, h, rgba), "JPEG progressif refuse");
+        {
+            // Image décodée deux fois (passage répété) : refusé, le travail reste borné.
+            const size_t sos = grad.find("��", 0, 2), eoi = grad.rfind("��", std::string::npos, 2);
+            const bool found = sos != std::string::npos && eoi != std::string::npos && sos < eoi;
+            const std::string twice =
+                found ? grad.substr(0, eoi) + grad.substr(sos, eoi - sos) + grad.substr(eoi) : std::string();
+            check(found && !jpeg::decode(twice, 1024, w, h, rgba), "JPEG au passage repete refuse");
+        }
         // Octets au hasard dans les données : jamais de plantage.
         std::mt19937 rng(7);
         for (int i = 0; i < 300; ++i) {

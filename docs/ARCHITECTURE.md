@@ -27,7 +27,7 @@ Les deux modes ne partagent **aucune donnée de jeu** : chacun a sa liste, ses i
 - Format commun aux deux appareils : `core/drive_list` (JSON, `mistyfile: 1`). Par jeu : identifiant (16 caractères hexadécimaux), nom, emplacement sur la Switch, dossier PC (PC seulement), empreinte de la dernière synchro avec le Drive, origine de cette synchro, copies à garder.
 - Réglages propres au mode Drive, dans la liste : « Demander avant de remplacer » et « Vérifier les jeux à l'ouverture ». Les réglages de l'app (langue, nom du PC, taille du texte, copies par défaut) restent communs.
 - Fichier illisible : jamais écrasé. Il est renommé `drive_games.json.damaged`, la liste repart vide et le Journal le signale. Écriture atomique (fichier temporaire, puis renommage).
-- Sur le PC, un jeu du mode local peut être **copié** dans la liste Drive (`importable()`) : emplacement, dossier PC et nom sont recopiés, les deux jeux restent indépendants. L'icône est empruntée, en lecture seule, au jeu du mode local de même emplacement.
+- Sur le PC, les jeux s'ajoutent depuis le Drive (envoyés par la Switch). L'icône d'un jeu du mode local de même emplacement est empruntée, en lecture seule, quand le Drive n'en a pas.
 - Copies de sécurité du PC en mode Drive : dans leur propre dossier, `backups/Google Drive/<nom>_<id>`.
 - Un jeu présent sur le Drive mais pas dans la liste s'affiche « Seulement sur Google Drive » (identifiant provisoire, jamais enregistré). L'ajouter (dossier PC choisi, ou « Ajouter à cette Switch ») le met dans la liste.
 
@@ -42,9 +42,9 @@ Les deux modes ne partagent **aucune donnée de jeu** : chacun a sa liste, ses i
 
 ### Organisation sur le Drive
 ```
-MistyFile/                                   étiquette mf=root
+MistyFile/                                   étiquette mf=root ; keep = copies gardées (0.9.0)
   switch/                                    mf=platform, platform=switch (0.7.0 ; 3DS plus tard à côté)
-  <nom du jeu>/                              mf=game, key ; description = fiche du jeu (JSON)
+  <nom du jeu>/                              mf=game, key, keep (0.9.0) ; description = fiche du jeu (JSON)
     <nom du jeu>.zip                         mf=save : save actuelle
     <nom du jeu> (<aaaa-mm-jj hh.mm>).zip    mf=old : versions précédentes
     icon.png                                 mf=icon, key, hash : image du jeu (0.7.0)
@@ -81,6 +81,7 @@ Résultat : à jour, plus récente ici (à envoyer), plus récente sur le Drive 
 ### Copies de sécurité
 - Nombre choisi **par jeu** (le réglage général sert de valeur par défaut).
 - Avant chaque remplacement, l'ancienne save est gardée : sur l'appareil qui reçoit et, en mode Drive, comme ancienne version sur le Drive.
+- Mode Drive (0.9.0) : deux réglages séparés. Les copies de l'appareil (carte SD de la Switch, dossier du PC) restent propres à chacun. Les anciennes versions sur le Drive suivent un réglage **enregistré sur le Drive** (propriété `keep` du dossier `MistyFile`, et du dossier d'un jeu pour un nombre propre à lui ; 0 à 100, une autre valeur est ignorée ; 10 sans réglage) : le même sur tous les appareils. L'envoi relit ce réglage en même temps que l'état du jeu, juste avant d'envoyer : un changement fait ailleurs compte aussitôt. Le changer ne supprime rien tout de suite : le ménage se fait au prochain envoi.
 - Quand le maximum est atteint, la **plus ancienne** copie est supprimée. Un échec de ce ménage n'annule pas l'envoi : il est refait la fois suivante.
 - « Supprimer de Google Drive » met le dossier du jeu (et ses saves) dans la corbeille du Drive, récupérable 30 jours.
 
@@ -127,4 +128,5 @@ Résultat : à jour, plus récente ici (à envoyer), plus récente sur le Drive 
 3. Mode Drive sur la Switch, une liste de jeux par mode, identifiant Google intégré, pare-feu Windows. **Fait (0.6.1).**
 4. QR code sur la page de connexion (PC et Switch), images des jeux partagées par le Drive. **Fait (0.7.0).**
 5. Images faites par la Switch en mode Drive, retrait avec effacement du Drive, jeux ajoutés sur la Switch. **Fait (0.8.0).**
-6. Finitions : messages sans connexion, historique consultable depuis l'app.
+6. Copies de sécurité du mode Drive en deux réglages : celles de l'appareil, et celles du Drive, partagées par tous les appareils. **Fait (0.9.0).**
+7. Finitions : messages sans connexion, historique consultable depuis l'app.

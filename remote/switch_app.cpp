@@ -872,9 +872,8 @@ void SwitchApp::saveCache(bool force) {
 void SwitchApp::drawSwitchSettings(ui::Screens& screens) {
     using namespace ui;
     sectionTitle(tr("This Switch"));
-    // Mode Google Drive : ce nombre vaut aussi pour les anciennes versions gardées sur le Drive.
-    const std::string label =
-        screens.isCloud() ? tr("Backups to keep (Switch and Google Drive)") : tr("Backups to keep (Switch)");
+    // Mode Google Drive : copies sur la carte SD, puis celles du Drive (réglage partagé, juste dessous).
+    const std::string label = screens.isCloud() ? tr("Backups on this Switch (SD card)") : tr("Backups to keep (Switch)");
     if (listRow("##swkeep", label, backupsLabel(switchBackups_), col::kValue)) {
         static const int kValues[] = {0, 1, 3, 5, 10, 20};
         std::vector<std::pair<std::string, std::string>> options;
@@ -886,6 +885,7 @@ void SwitchApp::drawSwitchSettings(ui::Screens& screens) {
         screens.chooseOption(label, std::move(options), current,
                              [this](int i) { setSwitchBackups(kValues[i]); });
     }
+    if (screens.isCloud()) screens.driveBackupsRow();
 }
 
 void SwitchApp::drawLogPage() {
