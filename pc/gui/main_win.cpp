@@ -2,6 +2,8 @@
 //
 //   MistyFile.exe           réseau local
 //   MistyFile.exe --local   tests sur ce PC seulement (fausse Switch)
+//   MistyFile.exe --allow-local-network
+//                           (en administrateur, lancé par l'app : règle du pare-feu Windows)
 
 #include <d3d11.h>
 #include <dwmapi.h>
@@ -11,6 +13,7 @@
 #include <string>
 
 #include "app.hpp"
+#include "firewall_win.hpp"
 #include "i18n.hpp"
 #include "imgui.h"
 #include "imgui_impl_dx11.h"
@@ -140,6 +143,8 @@ static LRESULT WINAPI wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int) {
     sb::gui::AppOptions options;
     for (const auto& arg : sb::pc::utf8Args(0, nullptr)) {
+        // Instance lancée en administrateur par « Autoriser » (pare-feu) : rien d'autre.
+        if (arg == sb::gui::firewall::kAllowArg) return sb::gui::firewall::applyAllow();
         if (arg == "--local") options.localOnly = true;
     }
 

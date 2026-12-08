@@ -1,9 +1,11 @@
 #include "app.hpp"
 
 #include <d3d11.h>
+#include <shellapi.h>
 
 #include "imgui.h"
 #include "fs_tree.hpp"
+#include "google_page.hpp"
 #include "i18n.hpp"
 #include "pc_util.hpp"
 #include "widgets.hpp"
@@ -32,12 +34,31 @@ bool App::init(HWND hwnd, ID3D11Device* device, const AppOptions& options, std::
     screens_->setExtras({{"log", N_("Log"), ui::Glyph::Log, [this] { drawLogPage(); }, true}});
     screens_->setSettingsExtra([this] { drawSettingsExtra(); });
     screens_->setHomeHandler([this] { goHome(); });
+    if (!options.localOnly) screens_->setOfflineHelp([this] { drawFirewallHelp(); });
+
+    // Mode Google Drive : mêmes jeux, synchronisés avec Google Drive.
+    cloud_ = std::make_unique<pc::CloudModel>(controller_);
+    pc::CloudOptions cloudOptions;
+    cloudOptions.wake = co.wake;
+    std::string cloudErr;
+    if (!cloud_->start(cloudOptions, cloudErr)) controller_.addLog("Google Drive · " + cloudErr);
+    cloudScreens_ = std::make_unique<ui::Screens>(*cloud_, *this);
+    cloudScreens_->setCloud(true);
+    cloudScreens_->setVersion(kAppVersion);
+    cloudScreens_->setExtras({{"google", N_("Google account"), ui::Glyph::Cloud, [this] { drawGooglePage(); }, false},
+                              {"log", N_("Log"), ui::Glyph::Log, [this] { drawLogPage(); }, true}});
+    cloudScreens_->setSettingsExtra([this] { drawCloudSettingsExtra(); });
+    cloudScreens_->setHomeHandler([this] { goHome(); });
+    // Pas encore connecté : la page du compte Google s'ouvre d'abord.
+    if (!cloud_->online()) cloudScreens_->select("x:google");
 
     home_ = std::make_unique<ui::Home>(*this);
     home_->setVersion(kAppVersion);
     home_->focus(ui::modeFromKey(controller_.homeMode()));
     return true;
 }
+
+ui::Screens& App::shownScreens() { return view_ == View::Cloud ? *cloudScreens_ : *screens_; }
 
 void App::shutdown() {
     if (home_) {
@@ -48,6 +69,14 @@ void App::shutdown() {
         screens_->releaseTextures();
         screens_.reset();
     }
+    if (cloudScreens_) {
+        cloudScreens_->releaseTextures();
+        cloudScreens_.reset();
+    }
+    if (cloud_) {
+        cloud_->stop();  // avant le contrôleur, dont il lit la configuration
+        cloud_.reset();
+    }
     control_.stop();
     if (started_) {
         controller_.stop();
@@ -56,7 +85,62 @@ void App::shutdown() {
 }
 
 void App::tick() {
-    if (started_) controller_.tick();
+    if (!started_) return;
+    controller_.tick();
+    if (cloud_) cloud_->tick();
+    watchFirewall();
+}
+
+// Pare-feu Windows : la Switch se connecte à ce PC sur le réseau local (rien à ouvrir sur la box).
+void App::watchFirewall() {
+    using namespace std::chrono;
+    if (options_.localOnly) return;
+    if (firewallCheck_.valid() && firewallCheck_.wait_for(seconds(0)) == std::future_status::ready) {
+        firewall_ = firewallCheck_.get();
+    }
+    if (firewallAllow_.valid() && firewallAllow_.wait_for(seconds(0)) == std::future_status::ready) {
+        const std::string err = firewallAllow_.get();
+        if (err.empty()) controller_.addLog(tr("Windows Firewall: MistyFile allowed on private networks (local network only)."));
+        else screens_->message(tr("Windows Firewall"), err);
+        firewallNext_ = {};  // vérifié de nouveau tout de suite
+    }
+    // Le réseau peut changer (profil passé en « Privé »...) : vérifié de temps en temps.
+    const auto now = steady_clock::now();
+    if (view_ != View::Local || controller_.online() || firewallCheck_.valid() || firewallAllow_.valid() ||
+        now < firewallNext_) {
+        return;
+    }
+    // Bloqué : l'utilisateur est peut-être en train de corriger, on suit de près.
+    const bool blocked = firewall_ == firewall::State::Blocked || firewall_ == firewall::State::PublicNetwork;
+    firewallNext_ = now + seconds(blocked ? 15 : 60);
+    const HWND hwnd = hwnd_;
+    firewallCheck_ = std::async(std::launch::async, [hwnd] {
+        const firewall::State state = firewall::check();
+        PostMessageW(hwnd, WM_APP, 0, 0);  // résultat affiché sans attendre
+        return state;
+    });
+}
+
+void App::drawFirewallHelp() {
+    const ui::FirewallNotice notice = firewall_ == firewall::State::Blocked         ? ui::FirewallNotice::Blocked
+                                      : firewall_ == firewall::State::PublicNetwork ? ui::FirewallNotice::PublicNetwork
+                                                                                    : ui::FirewallNotice::None;
+    switch (ui::drawFirewallNotice(notice, firewallAllow_.valid())) {
+        case ui::FirewallAction::OpenNetworkSettings:
+            ShellExecuteW(hwnd_, L"open", L"ms-settings:network-status", nullptr, nullptr, SW_SHOWNORMAL);
+            break;
+        case ui::FirewallAction::Allow: {
+            const HWND hwnd = hwnd_;
+            firewallAllow_ = std::async(std::launch::async, [hwnd] {
+                std::string err;
+                firewall::requestAllow(hwnd, err);
+                PostMessageW(hwnd, WM_APP, 0, 0);
+                return err;
+            });
+            break;
+        }
+        case ui::FirewallAction::None: break;
+    }
 }
 
 void App::frame() {
@@ -68,9 +152,7 @@ void App::frame() {
             if (home_->draw(mode)) openMode(mode);
             break;
         }
-        case View::Cloud:
-            if (home_->drawCloudSoon()) goHome();
-            break;
+        case View::Cloud: cloudScreens_->draw(); break;
         case View::Local: screens_->draw(); break;
     }
 }
@@ -78,6 +160,7 @@ void App::frame() {
 void App::openMode(ui::AppMode mode) {
     controller_.setHomeMode(ui::modeKey(mode));
     view_ = mode == ui::AppMode::Cloud ? View::Cloud : View::Local;
+    if (view_ == View::Cloud) cloud_->activate();
 }
 
 void App::goHome() {
@@ -134,17 +217,26 @@ void App::watchPairing() {
 }
 
 bool App::requestClose() {
-    if (!controller_.working()) return true;
-    view_ = View::Local;  // transfert demandé par la Switch pendant l'accueil : la question s'affiche là
-    if (!screens_->dialogOpen()) {
-        screens_->confirm(tr("Quit MistyFile?"),
-                          tr("A transfer is in progress. If you quit now, it is cancelled and the destination save data is left untouched."),
-                          tr("Quit"), [this] { closeConfirmed_ = true; }, true);
+    const bool local = controller_.working();
+    const bool drive = cloud_ && cloud_->transferring();
+    if (!local && !drive) return true;
+    // La question s'affiche dans le mode qui transfère (celui affiché s'il transfère aussi).
+    if (view_ == View::Home || (view_ == View::Local && !local) || (view_ == View::Cloud && !drive)) {
+        view_ = local ? View::Local : View::Cloud;
+    }
+    ui::Screens& screens = shownScreens();
+    if (!screens.dialogOpen()) {
+        screens.confirm(tr("Quit MistyFile?"),
+                        tr("A transfer is in progress. If you quit now, it is cancelled and the destination save data is left untouched."),
+                        tr("Quit"), [this] { closeConfirmed_ = true; }, true);
     }
     return false;
 }
 
-bool App::isActive() const { return controller_.working() || (screens_ && screens_->dialogOpen()); }
+bool App::isActive() const {
+    return controller_.working() || (cloud_ && cloud_->active()) || (screens_ && screens_->dialogOpen()) ||
+           (cloudScreens_ && cloudScreens_->dialogOpen());
+}
 
 // ================================================================= Pages propres au PC
 
@@ -186,14 +278,7 @@ void App::drawSettingsExtra() {
                               tr("Unpair"), [this, id] { controller_.forgetSwitch(id); }, true);
         }
     }
-    sectionTitle(tr("Folders"));
-    if (listRow("##backups", tr("PC backups"), tr("Open"))) {
-        const auto dir = controller_.backupRoot();
-        std::error_code ec;
-        std::filesystem::create_directories(dir, ec);
-        openFolder(pc::pathToUtf8(dir));
-    }
-    if (listRow("##data", tr("MistyFile settings and log"), tr("Open"))) openFolder(pc::pathToUtf8(controller_.dataDir()));
+    drawFolderRows();
     if (!controlError_.empty()) {
         spacing(0.4f);
         textColored(col::kOrange, trf("Remote control from the Switch unavailable: {0}", controlError_));
@@ -202,6 +287,27 @@ void App::drawSettingsExtra() {
         spacing(0.4f);
         textColored(col::kOrange, tr("Test mode: MistyFile only listens on this PC (127.0.0.1)."));
     }
+}
+
+void App::drawFolderRows() {
+    using namespace ui;
+    sectionTitle(tr("Folders"));
+    if (listRow("##backups", tr("PC backups"), tr("Open"))) {
+        const auto dir = controller_.backupRoot();
+        std::error_code ec;
+        std::filesystem::create_directories(dir, ec);
+        openFolder(pc::pathToUtf8(dir));
+    }
+    if (listRow("##data", tr("MistyFile settings and log"), tr("Open"))) openFolder(pc::pathToUtf8(controller_.dataDir()));
+}
+
+// ================================================================= Mode Google Drive
+
+void App::drawGooglePage() { ui::drawGooglePage(*cloud_, *cloudScreens_, openWebPage); }
+
+void App::drawCloudSettingsExtra() {
+    ui::drawGoogleSettingsRows(*cloud_, *cloudScreens_);
+    drawFolderRows();
 }
 
 // ================================================================= ui::Platform

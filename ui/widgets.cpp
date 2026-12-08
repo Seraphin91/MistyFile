@@ -187,8 +187,11 @@ void beginFrame() {
     g_zone = 0;
     const ImGuiIO& io = ImGui::GetIO();
     if (!io.MouseDown[0] && !io.MouseReleased[0]) g_dragScroll = false;
-    if (g_focusFrom >= 0 && ImGui::GetFrameCount() > g_focusFrom + 3) g_focusFrom = -1;
-    if (g_focusId != 0 && ImGui::GetFrameCount() > g_focusIdFrame + 3) g_focusId = 0;
+    // Demandes de focus périmées : plus de 3 images, ou faites dans un autre contexte ImGui
+    // (son compteur d'images repart de 0 : une demande « future » n'existe pas).
+    const int frame = ImGui::GetFrameCount();
+    if (g_focusFrom >= 0 && (frame > g_focusFrom + 3 || frame < g_focusFrom)) g_focusFrom = -1;
+    if (g_focusId != 0 && (frame > g_focusIdFrame + 3 || frame < g_focusIdFrame)) g_focusId = 0;
 }
 
 Buttons& buttons() { return g_buttons; }

@@ -1,0 +1,117 @@
+#pragma once
+
+// Rangement des saves sur Google Drive, commun au PC et (plus tard) à la Switch :
+//
+//   MistyFile/                         dossier racine              mf=root
+//     <nom du jeu>/                    un dossier par jeu          mf=game, key ; description : le jeu (JSON)
+//       <nom du jeu>.zip               la save actuelle            mf=save, key, hash, files, bytes, date, from, dev
+//       <nom du jeu> (<date>).zip      ses anciennes versions      mf=old, mêmes propriétés
+//
+// Chaque élément est reconnu à ses propriétés (appProperties), jamais à son nom ni à sa place :
+// renommer ou déplacer un fichier dans le Drive ne casse rien. MistyFile ne voit que les
+// fichiers qu'il a créés lui-même (droit drive.file).
+
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <string>
+#include <vector>
+
+#include "agent.hpp"
+#include "google.hpp"
+#include "model.hpp"
+#include "tree.hpp"
+
+namespace sb::cloud {
+
+// Identité d'un jeu sur le Drive, la même sur tous les appareils : empreinte (64 caractères
+// hexadécimaux) de l'emplacement de sa save sur la Switch.
+std::string gameKey(const agent::Location& loc);
+bool validKey(const std::string& key);
+
+// Le jeu, décrit sur le Drive pour les autres appareils.
+struct GameMeta {
+    std::string name;
+    agent::Location loc;
+    std::string titleName;
+    std::string userName;
+};
+std::string metaToJson(const GameMeta& meta);
+// Texte venu du Drive : tout est vérifié (emplacement sûr, identifiants, longueurs).
+bool metaFromJson(const std::string& text, GameMeta& out);
+
+struct SaveFile {
+    std::string id;       // fichier du Drive
+    std::string parent;   // son dossier
+    bool old = false;     // ancienne version (mf=old)
+    std::string hash;     // empreinte de la save (TreeHasher, hexadécimal)
+    uint64_t zipSize = 0;
+    uint64_t files = 0;
+    uint64_t bytes = 0;
+    std::string date;     // "jj/mm/aaaa hh:mm", heure de l'appareil qui l'a envoyée
+    std::string from;     // "pc" ou "switch"
+    std::string device;   // nom de cet appareil
+    std::string created;  // RFC 3339, horloge de Google : ordre des versions
+};
+
+struct RemoteGame {
+    std::string key;
+    std::string folderId;  // "" : pas encore de dossier
+    std::string folderName;
+    std::string description;
+    bool hasMeta = false;
+    GameMeta meta;
+    bool hasSave = false;
+    SaveFile save;                // la plus récente
+    std::vector<SaveFile> older;  // anciennes versions, de la plus récente à la plus ancienne
+};
+
+struct Snapshot {
+    std::string rootId;                       // "" : rien encore sur le Drive
+    std::map<std::string, RemoteGame> games;  // par clé
+    const RemoteGame* find(const std::string& key) const;
+};
+
+class Store {
+public:
+    explicit Store(google::Drive& drive) : drive_(drive) {}
+
+    // Tout ce que MistyFile a sur le Drive, en une seule liste.
+    bool scan(Snapshot& out, std::string& err);
+
+    // Envoie une save (fichier zip prêt, lu par read). L'ancienne devient une ancienne version ;
+    // seules les keep plus récentes sont gardées (0 : aucune). snap est mis à jour.
+    bool putSave(Snapshot& snap, const std::string& key, const GameMeta& meta, SaveFile info,
+                 const google::Drive::ReadAt& read, int keep, std::string& err, const Progress& progress = nullptr);
+
+    bool getSave(const SaveFile& save, const http::Sink& sink, const std::function<bool()>& restart,
+                 std::string& err);
+
+    // Met le dossier du jeu, et tout ce qui lui appartient, dans la corbeille du Drive.
+    bool trashGame(Snapshot& snap, const std::string& key, std::string& err);
+
+private:
+    bool ensureRoot(Snapshot& snap, std::string& err);
+    bool ensureFolder(Snapshot& snap, RemoteGame& game, const GameMeta& meta, std::string& err);
+
+    google::Drive& drive_;
+};
+
+// Nom de fichier lisible dans le Drive et une fois téléchargé (caractères gênants remplacés).
+std::string fileName(const std::string& name);
+
+// ---------------------------------------------------------------- Statut et sens de copie
+// Même règle qu'en mode local (3 empreintes), Google Drive à la place de l'autre appareil :
+// "Pc" = cet appareil (le PC, ou la Switch en mode Google Drive), "Switch" = Google Drive.
+
+model::Verdict verdict(bool localExists, const std::string& localHash, bool driveExists, const std::string& driveHash,
+                       const std::string& reference);
+
+enum class Action { Nothing, Push, Pull };  // Push : cet appareil -> Google Drive
+
+// Que faire pour une synchro. Rien à faire : ok et message disent pourquoi.
+// onSwitch : textes pour « cette Switch » au lieu du PC.
+Action decide(model::SyncMode mode, model::Verdict v, bool localExists, bool driveExists, bool onSwitch, bool& ok,
+              std::string& message);
+
+}  // namespace sb::cloud

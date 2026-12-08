@@ -104,6 +104,10 @@ public:
     bool localOnly() const { return options_.localOnly; }
     const proto::Ports& ports() const { return options_.ports; }
 
+    // Jeux du mode local, en lecture seule (thread de l'interface) : le mode Google Drive a sa
+    // propre liste ; il peut seulement y copier un de ces jeux et emprunter son image.
+    const Config& config() const { return cfg_; }
+
     // Dossiers du PC, pour la Switch : path vide = raccourcis (Bureau, Documents...) et disques.
     // Lignes [nom, chemin complet, "place" / "drive" / "dir"]. Utilisable depuis n'importe quel thread.
     // withImages : ajoute les images (PNG, JPG, BMP, GIF) du dossier, type "image".

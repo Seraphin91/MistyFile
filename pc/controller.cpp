@@ -463,7 +463,8 @@ void Controller::syncAll(Mode mode) {
 
 std::string Controller::addGame(const model::NewGame& in, std::string& err) {
     GameConfig g;
-    g.id = newGameId();
+    do g.id = newGameId();
+    while (cfg_.find(g.id));
     g.name = in.name;
     if (in.official) {
         if (!agent::isHex(in.titleId, 16) || !agent::isHex(in.userId, 32)) {

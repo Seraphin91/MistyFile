@@ -3,11 +3,15 @@
 // App PC avec interface : le contrôleur (jeux, transferts), le serveur "contrôle"
 // pour l'app Switch, et les écrans communs façon Switch.
 
+#include <chrono>
+#include <future>
 #include <memory>
 #include <string>
 
+#include "cloud_model.hpp"
 #include "control_server.hpp"
 #include "controller.hpp"
+#include "firewall_win.hpp"
 #include "home.hpp"
 #include "screens.hpp"
 #include "win_dialogs.hpp"
@@ -17,7 +21,7 @@ struct ImFont;
 
 namespace sb::gui {
 
-constexpr const char* kAppVersion = "0.5.1";
+constexpr const char* kAppVersion = "0.6.1";
 
 struct AppOptions {
     bool localOnly = false;  // n'écoute que 127.0.0.1 (tests avec la fausse Switch)
@@ -56,16 +60,24 @@ private:
 
     void drawLogPage();
     void drawSettingsExtra();
+    void drawFolderRows();
+    void drawGooglePage();
+    void drawCloudSettingsExtra();
+    void drawFirewallHelp();
+    void watchFirewall();
     void watchPairing();
     void openMode(ui::AppMode mode);
     void goHome();
+    ui::Screens& shownScreens();  // écrans du mode affiché (questions, fermeture)
 
     HWND hwnd_ = nullptr;
     ID3D11Device* device_ = nullptr;
     AppOptions options_;
     pc::Controller controller_;
     pc::ControlServer control_;
+    std::unique_ptr<pc::CloudModel> cloud_;  // mode Google Drive : mêmes jeux, avec Google Drive
     std::unique_ptr<ui::Screens> screens_;
+    std::unique_ptr<ui::Screens> cloudScreens_;
     std::unique_ptr<ui::Home> home_;
     View view_ = View::Home;
     bool started_ = false;
@@ -73,6 +85,12 @@ private:
     std::string controlError_;
     std::shared_ptr<pc::PairingRequest> shownPairing_;
     int shownTries_ = 0;
+    // Pare-feu Windows : vérifié en mode local tant que la Switch n'est pas connectée (hors du
+    // thread de l'interface) ; « Autoriser » attend la fin de l'instance en administrateur.
+    firewall::State firewall_ = firewall::State::Unknown;
+    std::chrono::steady_clock::time_point firewallNext_{};
+    std::future<firewall::State> firewallCheck_;
+    std::future<std::string> firewallAllow_;  // erreur ("" : fait)
 };
 
 }  // namespace sb::gui

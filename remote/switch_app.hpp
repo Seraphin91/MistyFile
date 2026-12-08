@@ -17,11 +17,14 @@
 #include <future>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "agent.hpp"
+#include "drive_model.hpp"
 #include "net.hpp"
 #include "home.hpp"
 #include "remote_model.hpp"
@@ -55,6 +58,15 @@ public:
     virtual void setBackupsToKeep(int n) { (void)n; }
     // Jeux qui ont leur propre nombre de copies : emplacement (Location::key()) -> nombre.
     virtual void setGameBackups(const std::map<std::string, int>& byLocation) { (void)byLocation; }
+    // Dossier des fichiers de passage du mode Google Drive (zips), qui existe et ne contient
+    // que les nôtres ; "" : indisponible.
+    virtual std::string tempDir() { return ""; }
+    // Secret propre à la console (jamais écrit sur la carte SD), pour chiffrer le compte Google ;
+    // false : indisponible (le compte n'est alors pas gardé).
+    virtual bool deviceSecret(std::string& out) {
+        (void)out;
+        return false;
+    }
 };
 
 struct SwitchAppOptions {
@@ -65,6 +77,8 @@ struct SwitchAppOptions {
     bool autoConnect = true;  // se connecte tout seul (et demande l'IP la première fois)
     int retryMs = 3000;       // délai entre deux essais de reconnexion
     bool home = true;         // accueil au lancement (choix du mode) ; false : mode local direct (tests)
+    std::shared_ptr<http::Client> http;  // HTTPS du mode Google Drive (console : service TLS ; tests : faux Google)
+    google::ClientId googleClient;       // vide : celui compilé dans l'app (google_client.txt)
 };
 
 // PC associé à cette Switch.
@@ -95,6 +109,11 @@ public:
     bool connected() const { return agent_ != nullptr && model_.attached(); }
     bool connecting() const { return worker_.valid(); }
     bool transferring() const { return inTransfer_; }
+    // Une copie est en cours (avec le PC, ou avec Google Drive) : on demande avant de quitter.
+    bool copying() const;
+    // Accès direct au backend de la console (restauration d'une copie de sécurité) : false si une
+    // copie avec Google Drive l'utilise en ce moment (lock le garde sinon).
+    bool backendFree(std::unique_lock<std::mutex>& lock);
     // Ferme la connexion (en quittant l'app) ; elle sera rouverte toute seule si on continue.
     void disconnect(const std::string& why = "");
     // Retour de veille ou du menu HOME : la liaison a pu mourir sans prévenir.
@@ -105,7 +124,10 @@ public:
     Progress progressFor(const std::string& label);
 
     RemoteModel& model() { return model_; }
-    ui::Screens& screens() { return *screens_; }
+    // Écrans affichés : ceux du mode Google Drive ou ceux du mode local.
+    ui::Screens& screens() { return view_ == View::Cloud ? *driveScreens_ : *screens_; }
+    DriveModel& drive() { return *drive_; }
+    bool cloudMode() const { return view_ == View::Cloud; }
     // Écran affiché : l'accueil (choix du mode), ou un mode. On ne se connecte au PC qu'en mode local.
     bool atHome() const { return view_ == View::Home; }
     bool localMode() const { return view_ == View::Local; }
@@ -151,13 +173,16 @@ private:
     Plan autoPlan() const;
     void askIpAndConnect();
     void enterLocal();
+    void enterCloud();
+    void setLanguage(const std::string& code);
     std::string ipPrefill();
     void drawConnectPage();
-    void drawSwitchSettings();
+    void drawSwitchSettings(ui::Screens& screens);
     void loadSwitchSettings();
     void saveSwitchSettings();
     void setSwitchBackups(int n);
     void syncGameBackups();
+    std::map<std::string, int> localGameBackups() const;
     void syncLanguage();
     void loadCache();
     void saveCache(bool force);
@@ -175,6 +200,9 @@ private:
     SwitchAppOptions options_;
     RemoteModel model_;
     std::unique_ptr<ui::Screens> screens_;
+    std::unique_ptr<DriveModel> drive_;            // mode Google Drive (démarré à la première visite)
+    std::unique_ptr<ui::Screens> driveScreens_;
+    std::thread::id mainThread_;
     std::unique_ptr<ui::Home> home_;
     View view_ = View::Home;
     std::string homeMode_ = "local";  // dernière case choisie à l'accueil (le curseur y revient)

@@ -187,10 +187,16 @@ bool checkPcDir(const std::string& utf8, fs::path& out, std::string& err) {
     return true;
 }
 
+std::mutex& pcSaveMutex() {
+    static std::mutex mutex;
+    return mutex;
+}
+
 bool describePc(const std::string& pcDir, LocalInfo& out, std::string& err) {
     out = LocalInfo();
     fs::path dir;
     if (!checkPcDir(pcDir, dir, err)) return false;
+    std::lock_guard<std::mutex> lock(pcSaveMutex());
     std::error_code ec;
     if (!fs::exists(dir, ec)) return true;  // pas encore de save sur le PC
     if (!fs::is_directory(dir, ec)) {
@@ -289,8 +295,22 @@ bool pullToPc(JobContext& ctx, const GameConfig& game, const fs::path& backupDir
         removeQuietly(incoming);
         return false;
     }
+    if (!installIncoming(dir, incoming, digest, backupDir, keep, note, err)) return false;
+    hashOut = Sha256::toHex(digest);
+    return true;
+}
 
-    // 2. Relecture du disque.
+bool installIncoming(const fs::path& dir, const fs::path& incoming, const Sha256::Digest& digest,
+                     const fs::path& backupDir, int keep, std::string& note, std::string& err) {
+    std::lock_guard<std::mutex> lock(pcSaveMutex());
+    std::error_code ec;
+    if (fs::exists(dir, ec) && !fs::is_directory(dir, ec)) {
+        err = trf("A file has the same name as the PC folder: {0}", pathToUtf8(dir));
+        removeQuietly(incoming);
+        return false;
+    }
+
+    // 1. Relecture du disque.
     Sha256::Digest check{};
     std::vector<Entry> entries;
     if (!hashDir(incoming, check, entries, err) || check != digest) {
@@ -299,7 +319,7 @@ bool pullToPc(JobContext& ctx, const GameConfig& game, const fs::path& backupDir
         return false;
     }
 
-    // 3. Copie de sécurité de la save actuelle du PC.
+    // 2. Copie de sécurité de la save actuelle du PC.
     note.clear();  // pas de save avant : rien à garder
     if (keep <= 0) {
         if (!isEmptyOrMissing(dir)) note = tr("Backups are off: the old save data was not kept.");
@@ -316,14 +336,13 @@ bool pullToPc(JobContext& ctx, const GameConfig& game, const fs::path& backupDir
         note = trf("Old save data kept in {0}", pathToUtf8(backup));
     }
 
-    // 4. Remplacement d'un coup.
+    // 3. Remplacement d'un coup.
     fs::create_directories(dir.parent_path(), ec);
     if (!swapDirectories(dir, incoming, err)) {
         removeQuietly(incoming);
         return false;
     }
     if (keep <= 0) pruneBackups(backupDir, 0);  // copies désactivées : on ne garde pas les anciennes
-    hashOut = Sha256::toHex(digest);
     return true;
 }
 
@@ -335,6 +354,7 @@ bool pushToSwitch(JobContext& ctx, const GameConfig& game, std::string& hashOut,
         err = tr("Switch not connected");
         return false;
     }
+    std::lock_guard<std::mutex> lock(pcSaveMutex());
     if (isEmptyOrMissing(dir)) {
         err = tr("No save data in the PC folder");
         return false;

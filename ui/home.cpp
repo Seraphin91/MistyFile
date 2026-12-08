@@ -25,11 +25,6 @@ float centeredText(ImDrawList* dl, ImFont* font, float size, float cx, float y, 
     return size * static_cast<float>(lines.size());
 }
 
-float centeredText(ImDrawList* dl, ImFont* font, float size, float cx, float y, ImU32 color, const std::string& text,
-                   float maxWidth) {
-    return centeredText(dl, font, size, cx, y, color, wrapText(text, maxWidth, font, size));
-}
-
 }  // namespace
 
 const char* modeKey(AppMode mode) { return mode == AppMode::Cloud ? "cloud" : "local"; }
@@ -48,7 +43,6 @@ void Home::releaseTextures() {
 void Home::focus(AppMode mode) {
     focusMode_ = mode;
     focusPending_ = true;
-    backFocus_ = true;
 }
 
 void Home::beginScreen(const char* id) {
@@ -164,59 +158,8 @@ bool Home::draw(AppMode& chosen) {
 
     drawFooter(ImVec2(min.x, max.y - footerH), max);
     ImGui::End();
-    if (picked) {
-        focusMode_ = chosen;
-        backFocus_ = true;
-    }
+    if (picked) focusMode_ = chosen;
     return picked;
-}
-
-bool Home::drawCloudSoon() {
-    beginScreen("##cloudsoon");
-    const ImGuiViewport* vp = ImGui::GetMainViewport();
-    const ImVec2 min = vp->Pos;
-    const ImVec2 max(vp->Pos.x + vp->Size.x, vp->Pos.y + vp->Size.y);
-    const float headerH = em(sw() ? 6.5f : 6.0f);
-    const float footerH = em(sw() ? 3.0f : 2.4f);
-    drawTitle(min, ImVec2(max.x, min.y + headerH), em(2.6f));
-
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    const float cx = (min.x + max.x) * 0.5f;
-    const float width = std::min(max.x - min.x - em(4.0f), em(30.0f));
-    float y = min.y + headerH + em(2.0f);
-    drawGlyph(dl, Glyph::Cloud, ImVec2(cx, y + em(2.5f)), em(5.0f), col::kText);
-    y += em(5.5f);
-    y += centeredText(dl, boldFont(), ImGui::GetFontSize() * 1.45f, cx, y, col::kText, tr("Coming soon"), width);
-    y += em(0.8f);
-    y += centeredText(dl, ImGui::GetFont(), ImGui::GetFontSize(), cx, y, col::kTextDim,
-                      tr("Syncing with Google Drive is being built: it arrives in a coming version."), width);
-
-    const std::string label = tr("Back to home");
-    ImGui::SetCursorScreenPos(ImVec2(std::floor(cx - buttonWidth(label.c_str()) * 0.5f), y + em(1.7f)));
-    if (backFocus_) focusNext();
-    bool back = button(label.c_str(), ButtonStyle::Primary);
-    cancelFocusNext();
-    backFocus_ = false;
-    back = back || backPressed();
-
-    // Pied de page : version, et B pour revenir.
-    const ImVec2 fmin(min.x, max.y - footerH);
-    const float margin = em(1.3f);
-    dl->AddLine(ImVec2(fmin.x + margin, fmin.y), ImVec2(max.x - margin, fmin.y), col::kHeaderLine);
-    const float fy = std::floor((fmin.y + max.y - ImGui::GetFontSize()) * 0.5f);
-    dl->AddText(ImVec2(fmin.x + margin, fy), col::kTextFaint, ("MistyFile " + version_).c_str());
-    if (sw()) {
-        float right = max.x - margin;
-        const std::pair<const char*, std::string> hints[] = {{"A", "OK"}, {"B", tr("Back")}};
-        for (const auto& [letter, hint] : hints) {
-            right -= buttonHintWidth(letter, hint);
-            drawButtonHint(dl, ImVec2(right, fy), letter, hint);
-            right -= em(1.4f);
-        }
-    }
-    ImGui::End();
-    if (back) focusPending_ = true;  // de retour sur l'accueil : curseur sur la case Drive
-    return back;
 }
 
 }  // namespace sb::ui

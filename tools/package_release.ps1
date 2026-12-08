@@ -42,8 +42,16 @@ $section = [regex]::Match($changelog, "(?ms)^## \[$([regex]::Escape($version))\]
 if (-not $section.Success) { Stop-Release "CHANGELOG.md n'a pas de section ## [$version]" }
 Write-Host "MistyFile $version : PC et Switch concordent."
 
+# Identifiant Google Cloud : sans lui, la release n'aurait pas le mode Google Drive.
+if (-not (Test-Path (Join-Path $root "google_client.txt"))) {
+    Stop-Release "google_client.txt introuvable : la release n'aurait pas le mode Google Drive (voir docs\GOOGLE_CLOUD.md)."
+}
+
 if (Get-Command git -ErrorAction SilentlyContinue) {
     if (Test-Path (Join-Path $root ".git")) {
+        # Le code secret Google ne doit jamais partir sur GitHub.
+        Invoke-Native { git -C $root check-ignore -q google_client.txt } | Out-Null
+        if ($LASTEXITCODE -ne 0) { Stop-Release "google_client.txt n'est pas ignoré par git (ou déjà suivi) : il ne doit jamais être publié." }
         $dirty = Invoke-Native { git -C $root status --porcelain }
         if ($dirty) { Write-Warning "Des modifications ne sont pas commitées : la release ne correspondra pas exactement au code publié." }
     }

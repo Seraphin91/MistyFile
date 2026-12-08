@@ -2,6 +2,49 @@
 
 Les numéros suivent le [versionnage sémantique](https://semver.org/lang/fr/). Le PC et la Switch doivent toujours avoir la même version.
 
+## [0.6.1] - 2026-12-08
+
+### Fonctionnalités
+- **Mode Google Drive sur la Switch** : connexion à Google par code (page « Compte Google »), puis **Synchroniser**, **Envoyer** et **Recevoir** entre la Switch et le Drive, sans le PC. Le PC et la Switch n'ont plus besoin d'être allumés en même temps, ni sur le même réseau.
+- **Rien à configurer pour se connecter à Google** : les versions publiées contiennent l'identifiant Google de MistyFile, sur le PC comme sur la Switch.
+- **Une liste de jeux par mode** : le mode Réseau local et le mode Google Drive ont chacun leur liste et leurs réglages de synchronisation (« Demander avant de remplacer », « Vérifier les jeux à l'ouverture »). Ajouter, modifier ou retirer un jeu dans un mode ne touche jamais l'autre. Liste du mode Google Drive : `drive_games.json` (PC : `%APPDATA%\MistyFile\`, Switch : `sdmc:/config/MistyFile/`).
+- **Ajouter un jeu en mode Google Drive**, sur le PC et sur la Switch. Sur le PC, un jeu du mode Réseau local se copie en un clic (emplacement, dossier PC et nom), et garde son icône.
+- Un jeu envoyé par un autre appareil apparaît « Seulement sur Google Drive » : **Ajouter à cette Switch**, ou choisir son dossier sur le PC.
+- **Pare-feu Windows** : si la Switch n'est pas connectée, l'app PC vérifie le pare-feu et l'explique sur la page des jeux. Réseau en profil public : bouton **Ouvrir les paramètres réseau**. MistyFile bloqué sur le réseau privé : bouton **Autoriser sur les réseaux privés** (une règle limitée aux réseaux privés et aux appareils du réseau local, après l'accord d'un administrateur).
+
+### Sécurité
+- Switch : autorisation Google gardée sur la carte SD, chiffrée avec une clé liée à la console ; HTTPS avec les certificats, le nom et la date vérifiés par le service SSL de la console.
+- Une liste de jeux illisible n'est jamais écrasée : elle est mise de côté (`drive_games.json.damaged`) et le Journal le signale.
+- Switch : une restauration de copie de sécurité attend la fin d'une copie avec Google Drive (jamais deux accès en même temps aux sauvegardes).
+- Le mode Google Drive n'ouvre aucun port : il marche sur n'importe quel réseau.
+
+### Compilation
+- La Switch lit aussi `google_client.txt` (Makefile, comme CMake pour le PC) : valeurs vérifiées, jamais affichées, fichier toujours ignoré par git.
+
+### Documentation
+- README : section « Réseau et ports » (aucun port à ouvrir sur la box, pare-feu du PC), mode Google Drive sur la Switch, listes séparées.
+- Politique de confidentialité (`PRIVACY.md`, en français et en anglais), demandée par Google pour publier l'app : MistyFile ne collecte aucune donnée.
+
+## [0.6.0] - 2026-12-08
+
+### Fonctionnalités
+- **Mode Google Drive sur le PC** : les sauvegardes du PC sont gardées dans un dossier « MistyFile » de votre Google Drive, un dossier par jeu. **Synchroniser**, **Envoyer** et **Recevoir** marchent comme en réseau local, avec les mêmes états et la même détection des conflits.
+- Connexion à Google par code (page « Compte Google ») : MistyFile affiche un code à saisir sur `google.com/device` depuis un téléphone ou un ordinateur. Votre mot de passe n'entre jamais dans MistyFile.
+- MistyFile ne voit que les fichiers qu'il a créés sur le Drive (autorisation `drive.file`).
+- Les jeux trouvés sur le Drive (envoyés depuis un autre PC) apparaissent dans la liste : choisissez leur dossier PC pour les récupérer.
+- Anciennes versions sur le Drive, selon le réglage « Copies de sécurité à garder ». « Supprimer de Google Drive » met un jeu dans la corbeille du Drive (récupérable pendant 30 jours).
+- Envois reprenables : un gros fichier part par morceaux, et une coupure reprend là où l'envoi s'était arrêté.
+- Switch : l'accueil indique que le mode Google Drive existe déjà sur le PC.
+
+### Sécurité
+- Autorisation Google gardée chiffrée par Windows (DPAPI), annulée auprès de Google à la déconnexion.
+- HTTPS avec les certificats vérifiés par Windows (WinHTTP). Seules les adresses de Google sont contactées.
+- Une sauvegarde reçue du Drive est vérifiée (SHA-256, taille, noms de fichiers, programmes refusés) avant de remplacer quoi que ce soit, comme en réseau local.
+- Le fichier de l'identifiant Google Cloud (`google_client.txt`) est ignoré par git, et le script de release vérifie qu'il ne peut pas être publié.
+
+### Documentation
+- Nouveau guide [docs/GOOGLE_CLOUD.md](docs/GOOGLE_CLOUD.md) : créer l'identifiant Google Cloud pour compiler MistyFile avec le mode Google Drive.
+
 ## [0.5.1] - 2026-12-08
 
 ### Fonctionnalités

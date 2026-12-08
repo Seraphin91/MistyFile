@@ -19,14 +19,20 @@
 #include <thread>
 
 #include "agent.hpp"
+#include "cloud_model.hpp"
 #include "control_server.hpp"
 #include "controller.hpp"
 #include "crypto.hpp"
+#include "drive_list.hpp"
+#include "drive_model.hpp"
 #include "fake_backend.hpp"
+#include "fake_google.hpp"
 #include "fs_tree.hpp"
+#include "google_page.hpp"
 #include "i18n.hpp"
 #include "icons.hpp"
 #include "imgui.h"
+#include "imgui_internal.h"  // curseur de la manette (NavCursorVisible)
 #include "net.hpp"
 #include "pc_util.hpp"
 #include "png_write.hpp"
@@ -308,9 +314,9 @@ void runPc(const fs::path& work) {
     Canvas canvas(1180, 760, ui::Device::Pc, 17.0f);
     TestPlatform platform(true);
     {
-        // Accueil (choix du mode) et page d'attente de Google Drive.
+        // Accueil (choix du mode). Le mode Google Drive du PC : voir runPcDrive.
         ui::Home home(platform);
-        home.setVersion("0.5.1");
+        home.setVersion("0.6.1");
         home.focus(ui::AppMode::Local);
         ui::AppMode chosen = ui::AppMode::Cloud;
         bool picked = false;
@@ -320,15 +326,11 @@ void runPc(const fs::path& work) {
         canvas.press(ImGuiKey_GamepadFaceDown);
         for (int i = 0; i < 3; ++i) canvas.frame([&] { picked = home.draw(chosen) || picked; });
         check(picked && chosen == ui::AppMode::Local, "PC : A choisit la case qui a le curseur (reseau local)");
-        bool back = false;
-        for (int i = 0; i < 3; ++i) canvas.frame([&] { back = home.drawCloudSoon() || back; });
-        check(!back, "PC : page d'attente Google Drive affichee");
-        canvas.save("pc_drive_bientot");
         home.releaseTextures();
     }
     {
         ui::Screens screens(controller, platform);
-        screens.setVersion("0.5.1");
+        screens.setVersion("0.6.1");
         bool wentHome = false;
         screens.setHomeHandler([&wentHome] { wentHome = true; });
         auto frames = [&](int n) {
@@ -387,6 +389,322 @@ void runPc(const fs::path& work) {
         screens.releaseTextures();
     }
     controller.stop();
+
+    // Switch pas connectée, pare-feu Windows qui la bloque : aide sous la note « hors ligne ».
+    {
+        pc::Controller alone;
+        pc::ControllerOptions ao = co;
+        ao.ports = proto::Ports::fromBase(47965);
+        ao.dataDir = fx.root / "data-seul";
+        writeFile(ao.dataDir / "config.ini", "[app]\npc_name=Mon PC\n");
+        check(alone.start(ao, err), "PC seul " + err);
+        ui::Screens screens(alone, platform);
+        screens.setVersion("0.6.1");
+        ui::FirewallNotice notice = ui::FirewallNotice::Blocked;
+        ui::FirewallAction action = ui::FirewallAction::None;
+        screens.setOfflineHelp([&] {
+            const ui::FirewallAction a = ui::drawFirewallNotice(notice, false);
+            if (a != ui::FirewallAction::None) action = a;
+        });
+        auto frames = [&](int n) {
+            for (int i = 0; i < n; ++i) {
+                alone.tick();
+                canvas.frame([&] { screens.draw(); });
+            }
+        };
+        for (const char* lang : {"en", "fr"}) {
+            const std::string suffix = std::string(lang) == "en" ? "" : "_fr";
+            model::Settings s = alone.settings();
+            s.language = lang;
+            check(alone.setSettings(s, err), std::string("PC seul : langue ") + lang);
+            notice = ui::FirewallNotice::Blocked;
+            screens.select("all");
+            frames(3);
+            check(!alone.online(), "PC seul : Switch pas connectee");
+            canvas.save("pc_pare_feu_bloque" + suffix);
+            notice = ui::FirewallNotice::PublicNetwork;
+            frames(3);
+            canvas.save("pc_pare_feu_reseau_public" + suffix);
+        }
+        // A sur le bouton (curseur de la manette dans la page) : l'app reçoit l'action.
+        notice = ui::FirewallNotice::Blocked;
+        ImGui::GetCurrentContext()->NavCursorVisible = true;
+        screens.select("settings");
+        frames(2);
+        screens.select("all", true);
+        frames(4);
+        for (int i = 0; i < 6 && action == ui::FirewallAction::None; ++i) {
+            canvas.press(ImGuiKey_GamepadFaceDown);
+            frames(2);
+            if (action == ui::FirewallAction::None) canvas.press(ImGuiKey_GamepadDpadDown);
+            frames(2);
+        }
+        check(action == ui::FirewallAction::Allow, "PC seul : « Autoriser sur les reseaux prives » choisi");
+        model::Settings s = alone.settings();
+        s.language = "en";
+        check(alone.setSettings(s, err), "PC seul : retour a l'anglais");
+        screens.releaseTextures();
+        alone.stop();
+    }
+}
+
+// ================================================================= App PC : mode Google Drive
+
+const model::GameInfo* gameNamed(const ui::Model& m, const std::string& name) {
+    for (const auto& g : m.games()) {
+        if (g.name == name) return &g;
+    }
+    return nullptr;
+}
+
+model::Verdict verdictOf(const ui::Model& m, const std::string& name) {
+    const model::GameInfo* g = gameNamed(m, name);
+    return g ? g->verdict : model::Verdict::Error;
+}
+
+// Plus rien en cours (vérifié plusieurs fois de suite : les résultats arrivent par messages).
+bool settleCloud(const std::function<void()>& pump, const pc::CloudModel& cm, int ms = 30000) {
+    int calm = 0;
+    return waitFor(
+        pump,
+        [&] {
+            bool pending = cm.active();
+            for (const auto& g : cm.games()) pending = pending || g.pending > 0;
+            calm = pending ? 0 : calm + 1;
+            return calm >= 5;
+        },
+        ms);
+}
+
+// Un PC qui utilise le mode Google Drive (contrôleur + modèle Drive), branché sur le faux Google.
+struct DrivePc {
+    pc::Controller controller;
+    pc::CloudModel cloud{controller};
+
+    bool start(const fs::path& root, const char* name, uint16_t portBase,
+               const std::shared_ptr<pc::testing::FakeGoogle>& google, std::string& err) {
+        writeFile(root / "data" / "config.ini", std::string("[app]\npc_name=") + name + "\n");
+        pc::ControllerOptions co;
+        co.localOnly = true;
+        co.ports = proto::Ports::fromBase(portBase);
+        co.dataDir = root / "data";
+        if (!controller.start(co, err)) return false;
+        pc::CloudOptions o;
+        o.dataDir = root / "data";
+        o.tempDir = root / "temp";
+        o.http = google;
+        o.client = pc::testing::kTestClient;
+        return cloud.start(o, err);
+    }
+    void pump() {
+        controller.tick();
+        cloud.tick();
+    }
+    // Connexion complète : code demandé, accord donné sur la « page de Google ».
+    bool signIn(pc::testing::FakeGoogle& google) {
+        cloud.signIn();
+        auto p = [this] { pump(); };
+        if (!waitFor(p, [&] { return cloud.account().state == pc::GoogleAccount::State::Waiting; }, 10000)) return false;
+        google.approveNow();
+        return waitFor(p, [&] { return cloud.online(); }, 15000);
+    }
+    std::string add(const std::string& name, const std::string& sdPath, const fs::path& dir) {
+        model::NewGame g;
+        g.name = name;
+        g.sdPath = sdPath;
+        g.pcDir = pc::pathToUtf8(dir);
+        std::string err;
+        return cloud.addGame(g, err);
+    }
+    void stop() {
+        cloud.stop();
+        controller.stop();
+    }
+};
+
+// Mode Google Drive de l'app PC, avec un faux Google : chaque étape de la connexion, les jeux
+// aux statuts variés (dont un envoyé par un autre PC), l'ajout, les paramètres, en deux langues.
+void runPcDrive(const fs::path& work) {
+    std::cout << "Interface PC : mode Google Drive" << std::endl;
+    const fs::path root = work / "pc-drive";
+    auto google = std::make_shared<pc::testing::FakeGoogle>();
+    google->pendingPolls = 1000000;  // le code reste affiché jusqu'à approveNow()
+    std::string err;
+    DrivePc me;
+    const bool started = me.start(root / "pc", "Mon PC", 47900, google, err);  // avant de lire err
+    check(started, "Drive : mode Google Drive demarre " + err);
+    auto pump = [&] { me.pump(); };
+
+    Canvas canvas(1180, 760, ui::Device::Pc, 17.0f);
+    TestPlatform platform(true);
+    pc::CloudModel bare(me.controller);  // jamais démarré : comme une copie sans identifiant Google Cloud
+    pc::CloudModel* pageModel = &me.cloud;
+    std::vector<std::string> opened;
+    ui::Screens screens(me.cloud, platform);
+    screens.setCloud(true);
+    screens.setVersion("0.6.1");
+    screens.setExtras({{"google", N_("Google account"), ui::Glyph::Cloud,
+                        [&] {
+                            ui::drawGooglePage(*pageModel, screens, [&opened](const std::string& url) {
+                                opened.push_back(url);
+                                return true;
+                            });
+                        },
+                        false}});
+    screens.setSettingsExtra([&] { ui::drawGoogleSettingsRows(me.cloud, screens); });
+    auto frames = [&](int n) {
+        for (int i = 0; i < n; ++i) {
+            me.pump();
+            canvas.frame([&] { screens.draw(); });
+        }
+    };
+    // Curseur de la manette affiché : select(..., true) le met dans la page (premier bouton).
+    auto focusPage = [&](const std::string& key) {
+        ImGui::GetCurrentContext()->NavCursorVisible = true;
+        screens.select(key, true);
+        frames(4);
+    };
+    auto setLanguage = [&](const char* code) {
+        model::Settings s = me.controller.settings();
+        s.language = code;
+        return me.controller.setSettings(s, err) && std::string(i18n::language()) == code;
+    };
+
+    // --- Connexion, en anglais puis en français
+    screens.select("x:google");
+    pageModel = &bare;
+    frames(3);
+    check(!bare.hasClient(), "Drive : copie sans identifiant Google Cloud, explication affichee");
+    canvas.save("pc_drive_sans_identifiant");
+    pageModel = &me.cloud;
+    frames(3);
+    check(me.cloud.hasClient() && me.cloud.account().state == pc::GoogleAccount::State::SignedOut,
+          "Drive : pas connecte, page du compte Google");
+    canvas.save("pc_drive_compte");
+    me.cloud.signIn();
+    check(waitFor(pump, [&] { return me.cloud.account().state == pc::GoogleAccount::State::Waiting; }, 10000),
+          "Drive : code affiche");
+    focusPage("x:google");
+    canvas.save("pc_drive_code");
+    check(!me.cloud.status().busy && !me.cloud.active(),
+          "Drive : attente de l'accord sur la page de Google : ni « transfert en cours », ni dessin continu");
+    canvas.press(ImGuiKey_GamepadFaceDown);  // « Ouvrir la page »
+    frames(3);
+    check(opened.size() == 1 && opened[0] == "https://www.google.com/device",
+          "Drive : « Ouvrir la page » ouvre la page de Google (" + (opened.empty() ? std::string() : opened[0]) + ")");
+    check(setLanguage("fr"), "Drive : francais applique");
+    frames(3);
+    canvas.save("pc_drive_code_fr");
+    pageModel = &bare;
+    frames(3);
+    canvas.save("pc_drive_sans_identifiant_fr");
+    pageModel = &me.cloud;
+    check(setLanguage("en"), "Drive : retour a l'anglais");
+    google->approveNow();
+    check(waitFor(pump, [&] { return me.cloud.online(); }, 15000), "Drive : connecte apres l'accord sur la page de Google");
+    frames(3);
+    canvas.save("pc_drive_connecte");
+
+    // --- Des jeux aux statuts variés. Un autre PC partage le même Drive.
+    DrivePc other;
+    const bool otherReady = other.start(root / "autre", "Autre PC", 47910, google, err) && other.signIn(*google);
+    check(otherReady, "Drive : un autre PC connecte au meme compte " + err);
+    auto otherPump = [&] { other.pump(); };
+    const fs::path mine = root / "pc" / "jeux";
+    const fs::path theirs = root / "autre" / "jeux";
+    writeFile(mine / "Dusklight" / "slot0.sav", std::string(120000, 'd'));
+    writeFile(mine / "Aventure" / "save.bin", std::string(50000, 'a'));
+    writeFile(mine / "Lumen" / "lumen.dat", std::string(8000, 'l'));
+    writeFile(mine / "StarGarden" / "garden.sav", std::string(2000, 's'));
+    const std::string dusk = me.add("Dusklight", "sdmc:/switch/Dusklight/saves", mine / "Dusklight");
+    const std::string aventure = me.add("Aventure Officielle", "sdmc:/switch/Aventure/save", mine / "Aventure");
+    const std::string lumen = me.add("Lumen", "sdmc:/switch/Lumen", mine / "Lumen");
+    check(!me.add("Star Garden", "sdmc:/switch/StarGarden", mine / "StarGarden").empty() && !dusk.empty() &&
+              !aventure.empty() && !lumen.empty(),
+          "Drive : jeux du PC ajoutes");
+    settleCloud(pump, me.cloud);
+    for (const auto& id : {dusk, aventure, lumen}) me.cloud.sync(id, model::SyncMode::Smart);
+    check(settleCloud(pump, me.cloud) && verdictOf(me.cloud, "Lumen") == model::Verdict::UpToDate,
+          "Drive : trois jeux envoyes sur Google Drive");
+
+    writeFile(theirs / "Dusklight" / "slot0.sav", std::string(130000, 'D'));
+    writeFile(theirs / "Aventure" / "save.bin", std::string(50000, 'A'));
+    writeFile(theirs / "PixelQuest" / "game.dat", std::string(3000, 'p'));
+    const std::string theirDusk = other.add("Dusklight", "sdmc:/switch/Dusklight/saves", theirs / "Dusklight");
+    const std::string theirAventure = other.add("Aventure Officielle", "sdmc:/switch/Aventure/save", theirs / "Aventure");
+    const std::string theirPixel = other.add("Pixel Quest", "sdmc:/switch/PixelQuest/save", theirs / "PixelQuest");
+    settleCloud(otherPump, other.cloud);
+    other.cloud.sync(theirDusk, model::SyncMode::Push);
+    other.cloud.sync(theirAventure, model::SyncMode::Push);
+    other.cloud.sync(theirPixel, model::SyncMode::Smart);
+    check(settleCloud(otherPump, other.cloud) && verdictOf(other.cloud, "Pixel Quest") == model::Verdict::UpToDate,
+          "Drive : l'autre PC envoie ses saves");
+    other.stop();
+
+    writeFile(mine / "Aventure" / "save.bin", std::string(50000, 'b'));  // modifiée des deux côtés : conflit
+    me.cloud.checkAll();
+    settleCloud(pump, me.cloud);
+    std::string seen;  // statuts obtenus, affichés en cas d'échec
+    for (const auto& g : me.cloud.games()) seen += " " + g.name + "=" + std::to_string(static_cast<int>(g.verdict));
+    const bool statusesOk = verdictOf(me.cloud, "Dusklight") == model::Verdict::SwitchNewer &&
+                            verdictOf(me.cloud, "Aventure Officielle") == model::Verdict::Conflict &&
+                            verdictOf(me.cloud, "Lumen") == model::Verdict::UpToDate &&
+                            verdictOf(me.cloud, "Star Garden") == model::Verdict::OnlyPc &&
+                            verdictOf(me.cloud, "Pixel Quest") == model::Verdict::NotConfigured;  // pas de dossier PC
+    check(statusesOk, "Drive : statuts plus recent sur le Drive, conflit, a jour, seulement sur le PC, a installer" +
+                          (statusesOk ? std::string() : " (" + seen + " )"));
+    const model::GameInfo* pixel = gameNamed(me.cloud, "Pixel Quest");
+    const std::string pixelKey = pixel ? "game:" + pixel->id : std::string("all");
+
+    // Un jeu du mode réseau local (liste séparée) : proposé à la copie sur la page « Ajouter ».
+    {
+        model::NewGame luna;
+        luna.name = "Luna Tales";
+        luna.sdPath = "sdmc:/switch/LunaTales/save";
+        luna.pcDir = pc::pathToUtf8(mine / "LunaTales");
+        fs::create_directories(mine / "LunaTales");
+        const bool added = !me.controller.addGame(luna, err).empty();
+        check(added && me.cloud.importable().size() == 1 && !gameNamed(me.cloud, "Luna Tales"),
+              "Drive : jeu du mode local propose a la copie, absent de la liste Google Drive " + err);
+    }
+
+    // --- Captures, en anglais puis en français
+    for (const char* lang : {"en", "fr"}) {
+        const std::string suffix = std::string(lang) == "en" ? "" : "_fr";
+        check(setLanguage(lang), std::string("Drive : langue ") + lang);
+        screens.select("all");
+        frames(3);
+        canvas.save("pc_drive_tous_les_jeux" + suffix);
+        screens.select("game:" + dusk);
+        frames(3);
+        canvas.save("pc_drive_jeu_plus_recent" + suffix);
+        screens.select("game:" + aventure);
+        frames(3);
+        canvas.save("pc_drive_jeu_conflit" + suffix);
+        screens.select(pixelKey);
+        frames(3);
+        canvas.save("pc_drive_jeu_a_installer" + suffix);
+        screens.select("add");
+        frames(3);
+        canvas.save("pc_drive_ajouter" + suffix);
+        screens.select("settings");
+        frames(3);
+        canvas.save("pc_drive_parametres" + suffix);
+        screens.select("all");
+        frames(2);
+        focusPage("x:google");
+        canvas.save("pc_drive_compte_connecte" + suffix);
+        canvas.press(ImGuiKey_GamepadFaceDown);  // « Se déconnecter » : demande confirmation
+        frames(4);
+        check(screens.dialogOpen(), std::string("Drive : deconnexion demandee, confirmation affichee (") + lang + ")");
+        canvas.save("pc_drive_deconnexion" + suffix);
+        ui::buttons().back = true;  // B : annulé
+        frames(3);
+        check(!screens.dialogOpen() && me.cloud.online(), std::string("Drive : deconnexion annulee, toujours connecte (") + lang + ")");
+    }
+    check(setLanguage("en"), "Drive : retour a l'anglais");
+    screens.releaseTextures();
+    me.stop();
 }
 
 // ================================================================= App Switch (simulée)
@@ -434,7 +752,18 @@ public:
     }
     void destroyTexture(ImTextureID id) override { ui::SoftRenderer::destroyTexture(id); }
     void setGameBackups(const std::map<std::string, int>& byLocation) override { gameBackups = byLocation; }
+    std::string tempDir() override {
+        if (temp.empty()) return "";
+        std::error_code ec;
+        fs::create_directories(temp, ec);
+        return ec ? std::string() : pc::pathToUtf8(temp);
+    }
+    bool deviceSecret(std::string& out) override {
+        out = "secret-de-la-console-de-test";
+        return true;
+    }
 
+    fs::path temp;  // fichiers de passage du mode Google Drive (vide : indisponible)
     // Fichiers de l'app sur la "carte SD" (vide : premier lancement).
     std::map<std::string, int> gameBackups;  // copies propres aux jeux, reçues par la console
     std::map<std::string, std::string> files;
@@ -484,7 +813,7 @@ void runSwitch(const fs::path& work) {
     SimHost host(backend, canvas);
     remote::SwitchAppOptions so;
     so.ports = ports;
-    so.version = "0.5.1";
+    so.version = "0.6.1";
 
     // 1er lancement : aucun PC associé. L'app demande l'adresse IP du PC, le PC affiche un
     // code, on le tape sur la Switch (une faute de frappe d'abord), et c'est connecté.
@@ -556,9 +885,9 @@ void runSwitch(const fs::path& work) {
         frames(3);
         canvas.press(ImGuiKey_GamepadFaceDown);
         frames(4);
-        check(!app.atHome() && !app.localMode(), "case Google Drive : page d'attente");
+        check(app.cloudMode(), "case Google Drive : mode Google Drive");
         check(host.files["settings.txt"].find("mode=cloud") != std::string::npos, "dernier mode garde sur la carte SD");
-        canvas.save("switch_drive_bientot");
+        canvas.save("switch_drive_depuis_accueil");
         ui::buttons().back = true;
         frames(4);
         check(app.atHome(), "B sur la page d'attente : retour a l'accueil");
@@ -801,8 +1130,14 @@ void runSwitch(const fs::path& work) {
         app.screens().select("add", true);
         frames(4);
         canvas.save("switch_ajouter");
-        // "Forwarder (optionnel)" : liste des apps installées, puis "Pixel Quest".
+        // "Forwarder (optionnel)" : liste des apps installées, puis "Pixel Quest". Le curseur
+        // part de la première ligne (en haut de la page, « haut » y reste) : les trois flèches
+        // vers le bas ne dépendent pas de l'image où il est entré dans la page.
         app.screens().select("add");
+        for (int i = 0; i < 2; ++i) {
+            canvas.press(ImGuiKey_GamepadDpadUp);
+            frames(3);
+        }
         for (int i = 0; i < 3; ++i) {
             canvas.press(ImGuiKey_GamepadDpadDown);
             frames(3);
@@ -1305,12 +1640,247 @@ void runSwitch(const fs::path& work) {
         fresh.save("switch_accueil_fr");
         app.chooseMode(ui::AppMode::Cloud);
         frames(4);
-        fresh.save("switch_drive_bientot_fr");
+        fresh.save("switch_drive_compte_fr");
         check(std::string(i18n::language()) == "fr" && !app.atHome() && !app.localMode(),
               "accueil et page Google Drive en francais");
         h.app = nullptr;
         i18n::setLanguage("en");
     }
+}
+
+std::string readAll(const fs::path& file) {
+    std::ifstream in(file, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+}
+
+// Mode Google Drive de l'app Switch, avec un faux Google partagé avec un PC en mode Google Drive :
+// connexion, liste propre à ce mode, jeu venu du Drive à ajouter, envoi et réception, compte
+// gardé chiffré sur la carte SD, captures en deux langues.
+void runSwitchDrive(const fs::path& work) {
+    std::cout << "Interface Switch : mode Google Drive" << std::endl;
+    Fixture fx(work / "switch-drive");
+    pc::FakeBackend backend(fx.swRoot);
+    auto google = std::make_shared<pc::testing::FakeGoogle>();
+    google->pendingPolls = 1000000;  // le code reste affiché jusqu'à approveNow()
+    std::string err;
+
+    const char* switchFont = std::getenv("MISTYFILE_UITEST_FONT");
+    if (switchFont && !*switchFont) switchFont = nullptr;
+    Canvas canvas(1280, 720, ui::Device::Switch, 21.0f, switchFont);
+    SimHost host(backend, canvas);
+    host.temp = fx.root / "drive-tmp";
+    host.files["settings.txt"] = "mode=cloud\n";
+    remote::SwitchAppOptions so;
+    so.ports = proto::Ports::fromBase(47950);
+    so.version = "0.6.1";
+    so.autoConnect = false;
+    so.http = google;
+    so.googleClient = pc::testing::kTestClient;
+
+    remote::SwitchApp app(host, so);
+    host.app = &app;
+    app.start();
+    remote::DriveModel& drive = app.drive();
+    auto frames = [&](int n) {
+        for (int i = 0; i < n; ++i) {
+            app.update();
+            canvas.frame([&] { app.draw(); });
+        }
+    };
+    auto pump = [&] { frames(1); };
+    auto tap = [&](ImGuiKey key, int n = 1) {
+        for (int i = 0; i < n; ++i) {
+            canvas.press(key);
+            frames(4);
+        }
+    };
+    // Plus rien en cours (vérifié plusieurs fois de suite : les résultats arrivent par messages).
+    auto settle = [&] {
+        int calm = 0;
+        return waitFor(
+            pump,
+            [&] {
+                bool pending = drive.active();
+                for (const auto& g : drive.games()) pending = pending || g.pending > 0;
+                calm = pending ? 0 : calm + 1;
+                return calm >= 5;
+            },
+            30000);
+    };
+    auto verdict = [&](const std::string& name) { return verdictOf(drive, name); };
+
+    // --- Connexion
+    frames(4);
+    check(app.atHome() && host.ipAsked == 0, "Drive Switch : accueil, rien demande");
+    app.chooseMode(ui::AppMode::Cloud);
+    frames(4);
+    check(app.cloudMode() && drive.hasClient() && !drive.online() && app.screens().selected() == "x:google",
+          "Drive Switch : page du compte Google, pas encore connecte");
+    canvas.save("switch_drive_compte");
+    drive.signIn();
+    check(waitFor(pump, [&] { return drive.account().state == ui::GoogleAccount::State::Waiting; }, 10000),
+          "Drive Switch : code affiche");
+    frames(3);
+    canvas.save("switch_drive_code");
+    google->approveNow();
+    check(waitFor(pump, [&] { return drive.online(); }, 15000), "Drive Switch : connecte apres l'accord sur la page de Google");
+    frames(3);
+    canvas.save("switch_drive_connecte");
+    {
+        std::string refresh;
+        {
+            std::lock_guard<std::mutex> lock(google->m);
+            refresh = google->lastRefresh;
+        }
+        const std::string saved = host.files["google_account.txt"];
+        check(!refresh.empty() && !saved.empty() && saved.find(refresh) == std::string::npos,
+              "Drive Switch : compte garde sur la carte SD, chiffre (jeton illisible)");
+    }
+
+    // --- Les jeux de cette Switch, envoyés sur Google Drive
+    std::string dusk, pixel, aventure;
+    for (const auto& g : fx.games) {
+        const std::string id = drive.addGame(g, err);
+        (g.official ? aventure : g.name == "Dusklight" ? dusk : pixel) = id;
+    }
+    frames(1);  // la liste affichée est refaite à l'image suivante
+    check(!dusk.empty() && !pixel.empty() && !aventure.empty() && drive.games().size() == 3,
+          "Drive Switch : trois jeux de la console ajoutes " + err);
+    check(drive.addGame(fx.games[0], err).empty(), "Drive Switch : meme emplacement refuse (" + err + ")");
+    err.clear();
+    settle();
+    drive.syncAll(model::SyncMode::Smart);
+    check(settle() && verdict("Dusklight") == model::Verdict::UpToDate && verdict("Pixel Quest") == model::Verdict::UpToDate &&
+              verdict("Aventure Officielle") == model::Verdict::UpToDate,
+          "Drive Switch : trois saves envoyees sur Google Drive");
+    {
+        cloud::GameList list;
+        const bool read = cloud::listFromJson(host.files["drive_games.json"], list);
+        check(read && list.games.size() == 3 && list.games[0].pcDir.empty(),
+              "Drive Switch : liste propre au mode Google Drive, gardee sur la carte SD (drive_games.json)");
+    }
+
+    // --- Un PC en mode Google Drive change Dusklight et envoie un nouveau jeu.
+    DrivePc pcSide;
+    const fs::path pcGames = fx.root / "pcdrive" / "jeux";
+    bool pcReady = pcSide.start(fx.root / "pcdrive", "Mon PC", 47940, google, err) && pcSide.signIn(*google);
+    check(pcReady, "Drive Switch : un PC connecte au meme compte " + err);
+    auto pcPump = [&] { pcSide.pump(); };
+    writeFile(pcGames / "Dusklight" / "slot0.sav", std::string(130000, 'D'));
+    writeFile(pcGames / "StarGarden" / "garden.sav", std::string(2000, 's'));
+    const std::string pcDusk = pcSide.add("Dusklight", "sdmc:/switch/Dusklight/saves", pcGames / "Dusklight");
+    const std::string pcStar = pcSide.add("Star Garden", "sdmc:/switch/StarGarden", pcGames / "StarGarden");
+    settleCloud(pcPump, pcSide.cloud);
+    pcSide.cloud.sync(pcDusk, model::SyncMode::Push);
+    pcSide.cloud.sync(pcStar, model::SyncMode::Smart);
+    pcReady = settleCloud(pcPump, pcSide.cloud) && verdictOf(pcSide.cloud, "Star Garden") == model::Verdict::UpToDate &&
+              verdictOf(pcSide.cloud, "Dusklight") == model::Verdict::UpToDate;
+    check(pcReady, "Drive Switch : le PC envoie Dusklight et Star Garden");
+    pcSide.stop();
+
+    writeFile(fx.swRoot / "sd" / "switch" / "PixelQuest" / "save" / "game.dat", std::string(3500, 'q'));
+    drive.checkAll();
+    settle();
+    const model::GameInfo* star = gameNamed(drive, "Star Garden");
+    const std::string starId = star ? star->id : std::string();
+    std::string seen;  // statuts obtenus, affichés en cas d'échec
+    for (const auto& g : drive.games()) seen += " " + g.name + "=" + std::to_string(static_cast<int>(g.verdict));
+    const bool statusesOk = verdict("Dusklight") == model::Verdict::SwitchNewer &&
+                            verdict("Pixel Quest") == model::Verdict::PcNewer &&
+                            verdict("Aventure Officielle") == model::Verdict::UpToDate && star && star->driveOnly;
+    check(statusesOk, "Drive Switch : plus recent sur le Drive, plus recent sur la Switch, a jour, seulement sur le Drive" +
+                          (statusesOk ? std::string() : " (" + seen + " )"));
+
+    // --- Captures, en anglais puis en français
+    ui::Screens& screens = app.screens();
+    for (const char* lang : {"en", "fr"}) {
+        const std::string suffix = std::string(lang) == "en" ? "" : "_fr";
+        i18n::setLanguage(lang);
+        ImGui::GetCurrentContext()->NavCursorVisible = true;  // curseur de la manette affiché
+        screens.select("all");
+        frames(4);
+        canvas.save("switch_drive_tous_les_jeux" + suffix);
+        screens.select("game:" + dusk, true);  // curseur dans la page (sinon la liste de gauche reprend « Jeux »)
+        frames(4);
+        canvas.save("switch_drive_jeu_plus_recent" + suffix);
+        screens.select("game:" + pixel, true);
+        frames(4);
+        canvas.save("switch_drive_jeu_plus_recent_switch" + suffix);
+        screens.select("game:" + starId, true);
+        frames(4);
+        canvas.save("switch_drive_jeu_a_ajouter" + suffix);
+        screens.select("add");
+        frames(4);
+        canvas.save("switch_drive_ajouter" + suffix);
+        screens.select("settings");
+        frames(4);
+        canvas.save("switch_drive_parametres" + suffix);
+        screens.select("x:google");
+        frames(4);
+        canvas.save("switch_drive_compte_connecte" + suffix);
+        // « Recevoir » sur Dusklight : la save de cette Switch serait remplacée, confirmation.
+        // Ce bouton est à droite de « Envoyer » (une ligne) ou sous « Synchroniser » (deux
+        // lignes) : la disposition dépend de la longueur des textes.
+        const std::string receive = i18n::translate("Receive from Google Drive");
+        bool asked = false;
+        for (const auto& path : {std::vector<ImGuiKey>{ImGuiKey_GamepadDpadRight, ImGuiKey_GamepadDpadRight},
+                                 std::vector<ImGuiKey>{ImGuiKey_GamepadDpadDown}}) {
+            screens.select("game:" + dusk, true);
+            frames(4);
+            for (ImGuiKey k : path) tap(k);
+            tap(ImGuiKey_GamepadFaceDown);
+            asked = screens.dialogTitle().find(receive) != std::string::npos;
+            if (asked) break;
+            if (screens.dialogOpen()) {  // autre bouton (« Envoyer ») : annulé
+                ui::buttons().back = true;
+                frames(4);
+            }
+        }
+        check(asked, std::string("Drive Switch : recevoir demande confirmation (") + lang + ")");
+        canvas.save("switch_drive_confirmation" + suffix);
+        ui::buttons().back = true;  // B : annulé
+        frames(4);
+        check(!screens.dialogOpen() && verdict("Dusklight") == model::Verdict::SwitchNewer,
+              std::string("Drive Switch : reception annulee, rien change (") + lang + ")");
+        // Tour de chaque page (textes raccourcis relevés, voir g_cut).
+        std::vector<std::string> ids;  // copie : la liste peut être refaite pendant les images
+        for (const auto& g : drive.games()) ids.push_back(g.id);
+        for (const auto& id : ids) {
+            screens.select("game:" + id, true);
+            frames(4);
+        }
+    }
+    i18n::setLanguage("en");
+    screens.select("all");
+    frames(3);
+
+    // --- Jeu venu du Drive ajouté à cette Switch, puis reçu ; les autres synchronisés.
+    err.clear();
+    check(drive.updateGame(starId, "add", {}, err), "Drive Switch : Star Garden ajoute a cette Switch " + err);
+    settle();
+    star = gameNamed(drive, "Star Garden");
+    check(star && !star->driveOnly && drive.games().size() == 4, "Drive Switch : Star Garden dans la liste de la Switch");
+    drive.syncAll(model::SyncMode::Smart);
+    const bool synced = settle() && verdict("Star Garden") == model::Verdict::UpToDate &&
+                        verdict("Dusklight") == model::Verdict::UpToDate && verdict("Pixel Quest") == model::Verdict::UpToDate;
+    check(synced, "Drive Switch : tout synchronise");
+    check(readAll(fx.swRoot / "sd" / "switch" / "StarGarden" / "garden.sav") == std::string(2000, 's') &&
+              readAll(fx.swRoot / "sd" / "switch" / "Dusklight" / "saves" / "slot0.sav") == std::string(130000, 'D'),
+          "Drive Switch : saves recues sur la Switch, a l'identique");
+    {
+        std::error_code ec;
+        check(fs::is_empty(host.temp, ec) && !ec, "Drive Switch : aucun fichier de passage laisse");
+    }
+
+    // --- Retour à l'accueil puis au mode Google Drive : compte et liste relus sur la carte SD.
+    app.goHome();
+    frames(4);
+    check(app.atHome(), "Drive Switch : retour a l'accueil");
+    app.chooseMode(ui::AppMode::Cloud);
+    check(waitFor(pump, [&] { return drive.online() && drive.games().size() == 4; }, 15000),
+          "Drive Switch : de retour, toujours connecte, avec ses 4 jeux");
+    settle();
+    host.app = nullptr;
 }
 
 }  // namespace
@@ -1330,7 +1900,9 @@ int main(int argc, char** argv) {
     net::init(err);
     ui::setEllipsizeHook(noteCut);
     runPc(g_out / "work");
+    runPcDrive(g_out / "work");
     runSwitch(g_out / "work");
+    runSwitchDrive(g_out / "work");
     ui::setEllipsizeHook(nullptr);
     std::cout << std::endl;
     for (const auto& t : g_cut) std::cout << "  raccourci : " << t << std::endl;

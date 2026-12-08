@@ -29,8 +29,6 @@ public:
 
     // Dessine l'accueil. true l'image où une case est choisie (A, clic ou doigt) : chosen.
     bool draw(AppMode& chosen);
-    // Mode Google Drive pas encore prêt : page d'attente. true : retour à l'accueil.
-    bool drawCloudSoon();
 
     void releaseTextures();
 
@@ -45,7 +43,6 @@ private:
     std::string version_;
     AppMode focusMode_ = AppMode::Local;
     bool focusPending_ = true;
-    bool backFocus_ = true;  // page d'attente : le bouton Retour prend le curseur
     ImTextureID logoSmall_ = ImTextureID_Invalid, logoLarge_ = ImTextureID_Invalid;
 };
 

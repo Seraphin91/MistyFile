@@ -10,6 +10,7 @@
 //   les deux changent -> conflit : l'utilisateur choisit
 
 #include <filesystem>
+#include <mutex>
 #include <string>
 
 #include "agent.hpp"
@@ -73,5 +74,17 @@ bool pushToSwitch(JobContext& ctx, const GameConfig& game, std::string& hashOut,
 
 // Garde les `keep` copies les plus récentes dans dir.
 void pruneBackups(const std::filesystem::path& dir, int keep);
+
+// Un seul accès à la fois aux dossiers des saves du PC : le mode local (Switch) et le mode
+// Google Drive travaillent chacun sur leur thread, jamais sur un dossier au même moment.
+// Pris par describePc, pushToSwitch et installIncoming (ne pas le prendre autour d'eux).
+std::mutex& pcSaveMutex();
+
+// Remplace la save du PC (dir) par celle préparée dans incoming, d'empreinte digest : relecture
+// du disque, copie de sécurité de l'ancienne save (keep copies au plus), puis échange d'un coup.
+// incoming est supprimé dans tous les cas. note : ce qu'est devenue l'ancienne save.
+bool installIncoming(const std::filesystem::path& dir, const std::filesystem::path& incoming,
+                     const Sha256::Digest& digest, const std::filesystem::path& backupDir, int keep, std::string& note,
+                     std::string& err);
 
 }  // namespace sb::pc

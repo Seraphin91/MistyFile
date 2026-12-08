@@ -1,3 +1,6 @@
+# Identifiant Google Cloud (docs/GOOGLE_CLOUD.md) : ne jamais publier
+google_client.txt
+
 # Compilation PC (CMake / CLion)
 build/
 build-*/

@@ -21,10 +21,14 @@
 #include <exception>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
 #include "backend.hpp"
+#include "crypto.hpp"
+#include "http1.hpp"
+#include "https_nx.hpp"
 #include "i18n.hpp"
 #include "imgui.h"
 #include "net.hpp"
@@ -36,7 +40,7 @@
 
 namespace {
 
-constexpr const char* kVersion = "0.5.1";
+constexpr const char* kVersion = "0.6.1";
 constexpr int kWidth = 1280;
 constexpr int kHeight = 720;
 constexpr float kFontSize = 21.0f;
@@ -81,6 +85,7 @@ struct Services {
         return false;
     }
     ~Services() {
+        nx::tlsExit();  // avant les sockets
         if (sockets) socketExit();
         if (nifm) nifmExit();
         if (pminfo) pminfoExit();
@@ -302,6 +307,30 @@ public:
         nx::setGameBackups(std::move(counts));
     }
 
+    // Fichiers de passage du mode Google Drive (zips) : un dossier à nous, vidé une fois par
+    // lancement de ce qu'une session coupée a pu laisser.
+    std::string tempDir() override {
+        const std::string dir = nx::kAppDir + "/drive-tmp";
+        if (!tempReady_) {
+            std::string err;
+            tempReady_ = nx::mkdirs(dir) && nx::removeContents(dir, err);
+        }
+        return tempReady_ ? dir : std::string();
+    }
+
+    // Numéro de série de la console : propre à elle, jamais écrit par MistyFile sur la carte SD.
+    // Sert seulement à tirer la clé qui chiffre le compte Google gardé sur la carte.
+    bool deviceSecret(std::string& out) override {
+        if (R_FAILED(setsysInitialize())) return false;
+        SetSysSerialNumber serial{};
+        const Result rc = setsysGetSerialNumber(&serial);
+        setsysExit();
+        if (R_FAILED(rc)) return false;
+        out.assign(serial.number, strnlen(serial.number, sizeof(serial.number)));
+        sb::crypto::wipe(serial.number, sizeof(serial.number));
+        return !out.empty();
+    }
+
     ImTextureID createTexture(int w, int h, const uint8_t* rgba) override {
         return sb::ui::SoftRenderer::createTexture(w, h, rgba);
     }
@@ -313,6 +342,7 @@ private:
     Screen& screen_;
     sb::remote::SwitchApp* app_ = nullptr;
     bool exitRequested_ = false;
+    bool tempReady_ = false;
 };
 
 // ================================================================= Copies de sécurité
@@ -387,6 +417,12 @@ private:
     }
 
     void restore(const nx::BackupSet& set, const std::string& copy) {
+        // Une copie avec Google Drive utilise les saves en ce moment : jamais deux à la fois.
+        std::unique_lock<std::mutex> lock;
+        if (!app_.backendFree(lock)) {
+            app_.screens().message(sb::tr("Transfer in progress…"), sb::tr("Transfer in progress, please wait."));
+            return;
+        }
         if (backend_.isBusy(set.loc)) {
             app_.screens().message(sb::tr("Game running"), sb::tr("Close the game completely (HOME, then X), then try again."));
             return;
@@ -517,6 +553,8 @@ void run() {
 
     sb::remote::SwitchAppOptions options;
     options.version = kVersion;
+    // Mode Google Drive : HTTPS par le service TLS de la console (certificats de son magasin).
+    options.http = std::make_shared<sb::http::Http1Client>(std::string("MistyFile/") + kVersion, nx::tlsConnect);
     sb::remote::SwitchApp app(host, options);
     host.setApp(&app);
     nx::setProgressHook([&app](const std::string& label) { return app.progressFor(label); });
@@ -542,13 +580,13 @@ void run() {
             app.onResume();
         }
         const u64 down = input.update();
-        const bool copying = app.connected() && app.model().status().busy;
+        const bool copying = app.copying();
         if (!copying) askedQuit = false;
         if ((down & HidNpadButton_Plus) && !app.transferring()) {
             if (!copying) {
                 quit = true;
             } else if (!askedQuit) {
-                // Une copie est en cours côté PC : on demande avant de couper.
+                // Une copie est en cours (avec le PC ou Google Drive) : on demande avant de couper.
                 askedQuit = true;
                 app.screens().confirm(sb::tr("Quit now?"),
                                       sb::tr("A copy is in progress. If you quit, it is cancelled and the save data is not damaged."),

@@ -6,6 +6,7 @@
 // Toutes les fonctions sont appelées sur le thread de l'interface. Les rappels
 // (callbacks) aussi, plus tard (jamais pendant l'appel).
 
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -70,6 +71,35 @@ public:
 
     // Hors ligne avec un état gardé (Switch) : date de ce dernier état, "jj/mm/aaaa hh:mm" ; sinon "".
     virtual std::string offlineSince() const { return ""; }
+
+    // Mode Google Drive du PC : jeux de la liste du mode local qui peuvent être copiés dans la sienne
+    // (emplacement, dossier du PC, nom). Seulement copiés : les deux listes restent séparées.
+    virtual std::vector<model::NewGame> importable() const { return {}; }
+};
+
+// Compte Google du mode Google Drive (PC et Switch), tel que l'interface l'affiche.
+struct GoogleAccount {
+    // Starting : demande du code ; Waiting : code affiché, en attente de l'accord sur google.com.
+    enum class State { SignedOut, Starting, Waiting, SignedIn };
+    State state = State::SignedOut;
+    std::string email;
+    std::string userCode;  // Waiting : code à taper
+    std::string url;       // Waiting : page où le taper (toujours une page de Google)
+    std::chrono::steady_clock::time_point expires;  // Waiting : fin de validité du code
+    std::string error;     // dernier problème (connexion refusée, code expiré, accès retiré...)
+};
+
+// Connexion à Google : chaque utilisateur se connecte avec son propre compte, par un code à taper
+// sur la page de Google (téléphone ou ordinateur). Rien à compiler de son côté.
+class CloudAccount {
+public:
+    virtual ~CloudAccount() = default;
+    // Identifiant Google Cloud de MistyFile, intégré à l'app par celui qui la publie.
+    virtual bool hasClient() const = 0;
+    virtual const GoogleAccount& account() const = 0;
+    virtual void signIn() = 0;
+    virtual void cancelSignIn() = 0;
+    virtual void signOut() = 0;  // Google oublie l'autorisation ; les saves restent sur le Drive
 };
 
 }  // namespace sb::ui

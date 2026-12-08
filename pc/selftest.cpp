@@ -32,6 +32,7 @@
 #include "protocol.hpp"
 #include "remote_model.hpp"
 #include "secure.hpp"
+#include "selftest_cloud.hpp"
 #include "sync.hpp"
 #include "tree.hpp"
 
@@ -506,8 +507,8 @@ std::map<std::string, std::string> sourceTexts(const fs::path& root) {
         for (const auto& entry : fs::directory_iterator(root / dir, ec)) {
             const fs::path& path = entry.path();
             const std::string name = path.filename().string();
-            if ((path.extension() != ".cpp" && path.extension() != ".hpp") || name == "selftest.cpp" ||
-                name == "uitest.cpp") {
+            if ((path.extension() != ".cpp" && path.extension() != ".hpp") || name.rfind("selftest", 0) == 0 ||
+                name.rfind("uitest", 0) == 0) {
                 continue;
             }
             std::ifstream in(path, std::ios::binary);
@@ -580,6 +581,8 @@ void testI18n() {
 #ifdef SB_SOURCE_DIR
     const auto texts = sourceTexts(pc::pathFromUtf8(SB_SOURCE_DIR));
     check(texts.size() > 400, "textes du code releves (" + std::to_string(texts.size()) + ")");
+    // MISTYFILE_SELFTEST_ALL=1 : liste complete (sinon les 8 premiers).
+    const int shown = _wgetenv(L"MISTYFILE_SELFTEST_ALL") ? 100000 : 8;
     for (size_t l = 0; l < i18n::languageCount(); ++l) {
         const std::string code = i18n::languageAt(l).code;
         if (code == "en") continue;
@@ -588,16 +591,16 @@ void testI18n() {
         i18n::setLanguage(code);
         for (const auto& [text, file] : texts) {
             if (!i18n::hasTranslation(code, text)) {
-                if (nMissing++ < 8) missing += "\n           " + file + " : " + text;
+                if (nMissing++ < shown) missing += "\n           " + file + " : " + text;
             } else if (placeholders(text) != placeholders(i18n::translate(text.c_str()))) {
-                if (nBad++ < 8) badArgs += "\n           " + text;
+                if (nBad++ < shown) badArgs += "\n           " + text;
             }
         }
         for (const auto& key : i18n::keys(code)) {
-            if (!texts.count(std::string(key)) && nUnused++ < 8) unused += "\n           " + std::string(key);
+            if (!texts.count(std::string(key)) && nUnused++ < shown) unused += "\n           " + std::string(key);
         }
         i18n::setLanguage("en");
-        check(nMissing == 0, code + " : chaque texte du code est traduit" + missing);
+        check(nMissing == 0, code + " : chaque texte du code est traduit" + (nMissing ? " (" + std::to_string(nMissing) + " manquants)" : std::string()) + missing);
         check(nBad == 0, code + " : memes {0}, {1}... dans les traductions" + badArgs);
         check(nUnused == 0, code + " : aucune traduction inutilisee" + unused);
     }
@@ -1369,6 +1372,10 @@ int main(int argc, char** argv) {
     }
 
     engine.stop();
+
+    // --- Mode Google Drive, avec un faux Google (sans Internet).
+    selftest::testCloud(work / "cloud", 47970, check);
+
     net::cleanup();
     std::cout << std::endl << (g_failures == 0 ? "TOUT EST OK" : std::to_string(g_failures) + " ECHEC(S)") << std::endl;
     return g_failures == 0 ? 0 : 1;

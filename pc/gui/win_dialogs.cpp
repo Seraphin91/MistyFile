@@ -103,4 +103,14 @@ bool openInExplorer(const std::string& utf8) {
     return true;
 }
 
+bool openWebPage(const std::string& url) {
+    // Jamais un fichier ni un programme : une adresse https:// simple, sans espace ni guillemet.
+    if (url.rfind("https://", 0) != 0 || url.size() > 200) return false;
+    for (unsigned char c : url) {
+        if (c <= 0x20 || c >= 0x7F || c == '"' || c == '\\') return false;
+    }
+    const std::wstring wide = widen(url);
+    return reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr, L"open", wide.c_str(), nullptr, nullptr, SW_SHOWNORMAL)) > 32;
+}
+
 }  // namespace sb::gui

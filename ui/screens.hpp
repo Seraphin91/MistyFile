@@ -83,6 +83,12 @@ void createLogoTextures(Platform& platform, ImTextureID& small, ImTextureID& lar
 std::string backupsLabel(int n);
 std::pair<std::string, std::string> backupsOption(int n);  // [libellé, description] pour chooseOption
 
+// PC, mode local : le pare-feu Windows empêche la Switch de joindre ce PC (sous la note
+// « hors ligne »). Blocked : bouton « Autoriser » ; PublicNetwork : « Ouvrir les paramètres réseau ».
+enum class FirewallNotice { None, Blocked, PublicNetwork };
+enum class FirewallAction { None, Allow, OpenNetworkSettings };
+FirewallAction drawFirewallNotice(FirewallNotice notice, bool waiting);
+
 class Screens {
 public:
     Screens(Model& model, Platform& platform);
@@ -95,6 +101,8 @@ public:
 
     // Lignes ajoutées par l'app en bas de la page "Paramètres".
     void setSettingsExtra(std::function<void()> fn) { settingsExtra_ = std::move(fn); }
+    // Aide sous la note « hors ligne » de la page des jeux (PC, mode local : pare-feu Windows).
+    void setOfflineHelp(std::function<void()> fn) { offlineHelp_ = std::move(fn); }
     // Choix de la langue dans "Paramètres". Sans gestionnaire : réglage du modèle (PC).
     void setLanguageHandler(std::function<void(const std::string& code)> fn) { languageHandler_ = std::move(fn); }
     // Switch : copies de sécurité gardées sur cette console (-1 : inconnu), pour les messages.
@@ -102,6 +110,10 @@ public:
     // Retour à l'accueil (choix du mode) : entrée « Accueil » à gauche, et B depuis la liste.
     // Appelé après l'image en cours, jamais pendant le dessin.
     void setHomeHandler(std::function<void()> fn) { homeHandler_ = std::move(fn); }
+    // Mode Google Drive (PC et Switch) : l'autre côté est Google Drive (textes, pages), avec la
+    // liste de jeux de ce mode (séparée de celle du mode local).
+    void setCloud(bool cloud) { cloud_ = cloud; }
+    bool isCloud() const { return cloud_; }
 
     // Dessine tout dans la fenêtre plein écran de l'app.
     void draw();
@@ -125,6 +137,7 @@ public:
     void setDialogText(const std::string& tag, const std::string& text);
     bool dialogShown(const std::string& tag) const;
     bool dialogOpen() const { return dialog_ != nullptr; }
+    std::string dialogTitle() const { return dialog_ ? dialog_->title : std::string(); }  // (tests)
     // Saisie de texte : clavier de la Switch, ou fenêtre de saisie sur le PC.
     void editText(const std::string& title, const std::string& initial, std::function<void(const std::string&)> onDone);
     // Sous-page de choix (comme « Taille du texte ») : onPick reçoit l'indice choisi.
@@ -273,9 +286,11 @@ private:
     ImTextureID logoSmall_ = ImTextureID_Invalid, logoLarge_ = ImTextureID_Invalid;  // logo de l'app
     int sidebarAskFrame_ = -100;   // image où l'on a nous-mêmes mis le curseur à gauche (B, gauche)
     std::function<void()> settingsExtra_;
+    std::function<void()> offlineHelp_;
     std::function<void(const std::string&)> languageHandler_;
     std::function<void()> homeHandler_;
     bool goHome_ = false;  // retour à l'accueil demandé pendant l'image
+    bool cloud_ = false;
     int localBackups_ = -1;
 
     model::NewGame draft_;

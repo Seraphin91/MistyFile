@@ -6,6 +6,7 @@
 #include <ctime>
 #include <sstream>
 
+#include "google_page.hpp"
 #include "i18n.hpp"
 #include "widgets.hpp"
 
@@ -62,8 +63,15 @@ SwitchApp::Snapshot::~Snapshot() {
 
 SwitchApp::SwitchApp(SwitchHost& host, const SwitchAppOptions& options)
     : host_(host), options_(options), model_(host.backend()) {
+    mainThread_ = std::this_thread::get_id();
     screens_ = std::make_unique<ui::Screens>(model_, host_);
     screens_->setVersion(options_.version);
+    // Mode Google Drive : sa propre liste de jeux et ses propres écrans (démarré en y entrant).
+    drive_ = std::make_unique<DriveModel>(host_);
+    drive_->setLog([this](const std::string& text) { log(text); });
+    driveScreens_ = std::make_unique<ui::Screens>(*drive_, host_);
+    driveScreens_->setVersion(options_.version);
+    driveScreens_->setCloud(true);
     home_ = std::make_unique<ui::Home>(host_);
     home_->setVersion(options_.version);
     model_.onLog = [this](const std::string& text) { log(text); };
@@ -73,10 +81,13 @@ SwitchApp::SwitchApp(SwitchHost& host, const SwitchAppOptions& options)
 
 SwitchApp::~SwitchApp() {
     inTransfer_ = false;
+    if (drive_) drive_->stop();  // copie avec Google Drive annulée, sans rien laisser à moitié
     if (worker_.valid()) worker_.get();  // tentative en cours : on attend sa fin (quelques secondes au plus)
     disconnect();
     home_.reset();
+    driveScreens_.reset();
     screens_.reset();
+    drive_.reset();
     for (auto& pc : pcs_) crypto::wipe(pc.key.data(), pc.key.size());
 }
 
@@ -86,6 +97,14 @@ bool SwitchApp::start() {
     for (auto& page : hostPages_) pages.push_back(page);
     pages.push_back({"log", N_("Log"), ui::Glyph::Log, [this] { drawLogPage(); }, true});
     screens_->setExtras(std::move(pages));
+    // Mode Google Drive : compte Google (pas de navigateur ici : le code se tape sur un téléphone
+    // ou un ordinateur), pages de la console (copies de sécurité), journal.
+    std::vector<ui::ExtraPage> drivePages;
+    drivePages.push_back({"google", N_("Google account"), ui::Glyph::Cloud,
+                          [this] { ui::drawGooglePage(*drive_, *driveScreens_, nullptr); }, false});
+    for (auto& page : hostPages_) drivePages.push_back(page);
+    drivePages.push_back({"log", N_("Log"), ui::Glyph::Log, [this] { drawLogPage(); }, true});
+    driveScreens_->setExtras(std::move(drivePages));
 
     loadIdentity();
     loadPcs();
@@ -94,14 +113,15 @@ bool SwitchApp::start() {
     loadCache();
     // Jeux déjà connus : on les affiche tout de suite (dernier état), la connexion se fait derrière.
     screens_->select(model_.offlineSince().empty() ? "x:connect" : "all");
-    screens_->setSettingsExtra([this] { drawSwitchSettings(); });
-    screens_->setLanguageHandler([this](const std::string& code) {
-        lang_ = i18n::normalize(code);
-        i18n::setLanguage(lang_);
-        langPending_ = true;  // envoyée au PC dès qu'il est connecté (tout de suite s'il l'est)
-        saveSwitchSettings();
+    screens_->setSettingsExtra([this] { drawSwitchSettings(*screens_); });
+    driveScreens_->setSettingsExtra([this] {
+        ui::drawGoogleSettingsRows(*drive_, *driveScreens_);
+        drawSwitchSettings(*driveScreens_);
     });
+    screens_->setLanguageHandler([this](const std::string& code) { setLanguage(code); });
+    driveScreens_->setLanguageHandler([this](const std::string& code) { setLanguage(code); });
     screens_->setHomeHandler([this] { goHome(); });
+    driveScreens_->setHomeHandler([this] { goHome(); });
     if (me_.id.empty()) {
         connectError_ = tr("System random generator unavailable: unable to secure the connection.");
         return false;
@@ -120,12 +140,36 @@ void SwitchApp::chooseMode(ui::AppMode mode) {
         saveSwitchSettings();  // carte SD écrite seulement si le choix change
     }
     if (mode == ui::AppMode::Local) enterLocal();
-    else view_ = View::Cloud;
+    else enterCloud();
+}
+
+// Langue de l'app, choisie dans l'un ou l'autre mode : envoyée au PC dès qu'il est connecté
+// (tout de suite s'il l'est).
+void SwitchApp::setLanguage(const std::string& code) {
+    lang_ = i18n::normalize(code);
+    i18n::setLanguage(lang_);
+    langPending_ = true;
+    saveSwitchSettings();
+}
+
+// Mode Google Drive : sa liste et son compte sont relus sur la carte SD, puis vérifiés.
+void SwitchApp::enterCloud() {
+    view_ = View::Cloud;
+    gameBackupsSeen_ = ~uint64_t{0};  // copies par jeu : d'après la liste de ce mode
+    DriveOptions o;
+    o.http = options_.http;
+    o.client = options_.googleClient;
+    drive_->start(o);
+    drive_->setBackupsToKeep(switchBackups_);
+    drive_->tick();
+    driveScreens_->select(drive_->online() ? "all" : "x:google");
+    drive_->activate();
 }
 
 // Mode local : connexion au PC associé (ou adresse du PC demandée la première fois).
 void SwitchApp::enterLocal() {
     view_ = View::Local;
+    gameBackupsSeen_ = ~uint64_t{0};  // copies par jeu : d'après la liste du mode local
     frames_ = 0;  // le clavier attend que l'écran du mode soit dessiné derrière
     if (!options_.autoConnect) return;
     if (!pcs_.empty()) {
@@ -138,6 +182,16 @@ void SwitchApp::enterLocal() {
 }
 
 void SwitchApp::goHome() {
+    if (view_ == View::Cloud) {
+        if (drive_->transferring()) {
+            driveScreens_->confirm(tr("Go back to the home screen?"),
+                                   tr("A copy is in progress. If you go back to the home screen, it is cancelled and the save data is not damaged."),
+                                   tr("Back to home"), [this] { homeRequested_ = true; }, true);
+            return;
+        }
+        homeRequested_ = true;
+        return;
+    }
     if (view_ != View::Local || inTransfer_) return;
     if (connected() && model_.status().busy) {
         // Comme pour Quitter : une copie en cours est annulée, sans abîmer la save.
@@ -503,7 +557,19 @@ void SwitchApp::onResume() {
     }
 }
 
+bool SwitchApp::copying() const {
+    return inTransfer_ || (connected() && model_.status().busy) || (drive_ && drive_->transferring());
+}
+
+bool SwitchApp::backendFree(std::unique_lock<std::mutex>& lock) {
+    lock = drive_->tryLockBackend();
+    return lock.owns_lock();
+}
+
 Progress SwitchApp::progressFor(const std::string& label) {
+    // Copie faite par le thread du mode Google Drive : jamais de dessin hors du thread principal,
+    // seulement l'avancement montré par l'écran de ce mode.
+    if (std::this_thread::get_id() != mainThread_ && drive_ && drive_->onDriveThread()) return drive_->progressFor(label);
     model_.setLocalActivity(true, label, 0, 0);
     return [this, label](uint64_t done, uint64_t total) {
         model_.setLocalActivity(true, label, done, total);
@@ -520,7 +586,11 @@ Progress SwitchApp::progressFor(const std::string& label) {
 void SwitchApp::update() {
     if (homeRequested_) {
         homeRequested_ = false;
-        if (view_ == View::Local && !inTransfer_) {
+        if (view_ == View::Cloud) {
+            drive_->stop();  // rien ne tourne avec Google Drive à l'accueil ni en mode local
+            view_ = View::Home;
+            home_->focus(ui::AppMode::Cloud);
+        } else if (view_ == View::Local && !inTransfer_) {
             autoRetry_ = false;
             askIpPending_ = false;
             disconnect(tr("Back to the home screen: disconnected from the PC"));
@@ -528,6 +598,7 @@ void SwitchApp::update() {
             home_->focus(ui::AppMode::Local);
         }
     }
+    if (view_ == View::Cloud) drive_->tick();
     if (worker_.valid() && worker_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
         const Plan plan = workerPlan_;
         Outcome outcome = worker_.get();
@@ -601,9 +672,7 @@ void SwitchApp::draw() {
             if (home_->draw(mode)) chooseMode(mode);
             break;
         }
-        case View::Cloud:
-            if (home_->drawCloudSoon()) view_ = View::Home;  // curseur sur la case Drive
-            break;
+        case View::Cloud: driveScreens_->draw(); break;
         case View::Local: screens_->draw(); break;
     }
 }
@@ -692,6 +761,7 @@ void SwitchApp::loadSwitchSettings() {
     }
     host_.setBackupsToKeep(switchBackups_);
     screens_->setLocalBackups(switchBackups_);
+    driveScreens_->setLocalBackups(switchBackups_);
     i18n::setLanguage(lang_);
 }
 
@@ -705,14 +775,31 @@ void SwitchApp::setSwitchBackups(int n) {
     switchBackups_ = std::clamp(n, 0, 50);
     host_.setBackupsToKeep(switchBackups_);
     screens_->setLocalBackups(switchBackups_);
+    driveScreens_->setLocalBackups(switchBackups_);
+    drive_->setBackupsToKeep(switchBackups_);
     saveSwitchSettings();
 }
 
 // Nombre de copies propre à certains jeux (choisi sur le PC ou ici) : la console l'applique
-// à ses propres copies, rangées par emplacement de save. Recalculé quand l'état des jeux change.
+// à ses propres copies, rangées par emplacement de save. Recalculé quand l'état des jeux change,
+// d'après la liste du mode affiché (chaque mode a la sienne).
 void SwitchApp::syncGameBackups() {
-    if (model_.stateVersion() == gameBackupsSeen_) return;
-    gameBackupsSeen_ = model_.stateVersion();
+    std::map<std::string, int> byLocation;
+    if (view_ == View::Cloud) {
+        if (drive_->status().revision == gameBackupsSeen_) return;
+        gameBackupsSeen_ = drive_->status().revision;
+        byLocation = drive_->gameBackups();
+    } else {
+        if (model_.stateVersion() == gameBackupsSeen_) return;
+        gameBackupsSeen_ = model_.stateVersion();
+        byLocation = localGameBackups();
+    }
+    if (byLocation == gameBackups_) return;
+    gameBackups_ = std::move(byLocation);
+    host_.setGameBackups(gameBackups_);
+}
+
+std::map<std::string, int> SwitchApp::localGameBackups() const {
     std::map<std::string, int> byLocation;
     for (const auto& g : model_.games()) {
         if (g.backupsKeep < 0) continue;
@@ -728,9 +815,7 @@ void SwitchApp::syncGameBackups() {
         }
         byLocation[loc.key()] = std::min(g.backupsKeep, 100);
     }
-    if (byLocation == gameBackups_) return;
-    gameBackups_ = std::move(byLocation);
-    host_.setGameBackups(gameBackups_);
+    return byLocation;
 }
 
 // Langue commune aux deux apps : celle choisie ici part vers le PC ; sinon on suit celle du PC.
@@ -784,10 +869,13 @@ void SwitchApp::saveCache(bool force) {
     cachedIds_ = std::move(ids);
 }
 
-void SwitchApp::drawSwitchSettings() {
+void SwitchApp::drawSwitchSettings(ui::Screens& screens) {
     using namespace ui;
     sectionTitle(tr("This Switch"));
-    if (listRow("##swkeep", tr("Backups to keep (Switch)"), backupsLabel(switchBackups_), col::kValue)) {
+    // Mode Google Drive : ce nombre vaut aussi pour les anciennes versions gardées sur le Drive.
+    const std::string label =
+        screens.isCloud() ? tr("Backups to keep (Switch and Google Drive)") : tr("Backups to keep (Switch)");
+    if (listRow("##swkeep", label, backupsLabel(switchBackups_), col::kValue)) {
         static const int kValues[] = {0, 1, 3, 5, 10, 20};
         std::vector<std::pair<std::string, std::string>> options;
         int current = -1;
@@ -795,8 +883,8 @@ void SwitchApp::drawSwitchSettings() {
             options.push_back(backupsOption(v));
             if (v == switchBackups_) current = static_cast<int>(options.size()) - 1;
         }
-        screens_->chooseOption(tr("Backups to keep (Switch)"), std::move(options), current,
-                               [this](int i) { setSwitchBackups(kValues[i]); });
+        screens.chooseOption(label, std::move(options), current,
+                             [this](int i) { setSwitchBackups(kValues[i]); });
     }
 }
 

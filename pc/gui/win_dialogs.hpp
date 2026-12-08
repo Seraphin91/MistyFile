@@ -21,4 +21,7 @@ std::string pickImageFile(HWND owner);
 // Ouvre un dossier dans l'Explorateur. false s'il n'existe pas.
 bool openInExplorer(const std::string& utf8);
 
+// Ouvre une page web (https:// seulement) dans le navigateur par défaut.
+bool openWebPage(const std::string& url);
+
 }  // namespace sb::gui

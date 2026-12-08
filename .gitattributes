@@ -1,6 +1,9 @@
 # Fins de ligne normalisées dans le dépôt (Windows et Linux/macOS).
 * text=auto
 
+# Scripts lancés par sh (Makefile de la Switch) : toujours en LF, sinon sh les refuse.
+*.sh text eol=lf
+
 # Fichiers binaires : jamais modifiés.
 *.png binary
 *.jpg binary

@@ -6,6 +6,7 @@ MistyFile utilise les composants suivants. Chacun reste sous sa propre licence.
 |---|---|---|---|
 | [Dear ImGui](https://github.com/ocornut/imgui) | PC et Switch | MIT | [third_party/imgui/LICENSE.txt](third_party/imgui/LICENSE.txt) |
 | stb_truetype, stb_rect_pack, stb_textedit (fournis avec Dear ImGui) | PC et Switch | MIT ou domaine public, au choix | en fin de chaque fichier `third_party/imgui/imstb_*.h` |
+| [miniz](https://github.com/richgel999/miniz) 3.1.2 (fichiers zip des sauvegardes sur Google Drive) | PC et Switch | MIT | [third_party/miniz/LICENSE](third_party/miniz/LICENSE) |
 | [libnx](https://github.com/switchbrew/libnx) | Switch | ISC | [LICENSE.md de libnx](https://github.com/switchbrew/libnx/blob/master/LICENSE.md) |
 | winpthreads de [MinGW-w64](https://www.mingw-w64.org/) (`libwinpthread-1.dll`) | PC | MIT et BSD | `licenses/winpthreads.txt` dans le zip Windows |
 | Bibliothèques d'exécution de GCC (libstdc++, libgcc) | PC | GPL v3 avec l'exception GCC Runtime Library | aucune obligation pour le programme compilé |

@@ -5,7 +5,8 @@
 <h1 align="center">MistyFile</h1>
 
 <p align="center">
-  Synchronisez vos sauvegardes entre votre Nintendo Switch et votre PC, en réseau local.
+  Synchronisez vos sauvegardes entre votre Nintendo Switch et votre PC, en réseau local.<br>
+  Et sur le PC, gardez-les sur votre Google Drive.
 </p>
 
 <p align="center">
@@ -24,7 +25,7 @@ Il y a deux apps, une sur le PC et une sur la Switch. Elles ne tournent que lors
 | ![Liste des jeux sur le PC](docs/images/pc.png) | ![Liste des jeux sur la Switch](docs/images/switch.png) |
 
 > [!WARNING]
-> MistyFile est en version 0.x : l'app Switch 0.5 est encore en cours d'essai sur console. Gardez une copie de vos sauvegardes importantes (par exemple avec JKSV) avant de l'utiliser.
+> MistyFile est en version 0.x et le mode Google Drive est tout nouveau. Gardez une copie de vos sauvegardes importantes (par exemple avec JKSV) avant de l'utiliser.
 
 ## Fonctionnalités
 
@@ -37,6 +38,7 @@ Il y a deux apps, une sur le PC et une sur la Switch. Elles ne tournent que lors
 - **Association sécurisée** : la Switch s'associe au PC une seule fois avec un code à 6 chiffres, puis se reconnecte toute seule, même après la veille.
 - **Chiffrement de bout en bout** : X25519 et ChaCha20-Poly1305 sur chaque message, connexions limitées au réseau local.
 - **Rapide** : SHA-256 accéléré par le processeur (PC et Switch), chiffrement vectorisé. Le Wi-Fi de la Switch reste le seul frein.
+- **Google Drive (PC et Switch)** : synchronisez vos sauvegardes avec votre Google Drive, avec leurs anciennes versions, depuis le PC comme depuis la Switch, sans être sur le même réseau. Rien à configurer : connexion par code, sans mot de passe dans MistyFile. MistyFile ne voit que les fichiers qu'il a créés.
 - **Icônes des jeux** : l'icône du jeu ou du `.nro`, ou une image de votre choix, identique sur le PC et la Switch.
 - **Anglais et français**, réglage commun aux deux apps.
 
@@ -44,7 +46,8 @@ Il y a deux apps, une sur le PC et une sur la Switch. Elles ne tournent que lors
 
 - Une Nintendo Switch avec un firmware personnalisé (Atmosphère) et le menu homebrew.
 - Un PC sous Windows 10 ou 11 (64 bits).
-- Le PC et la Switch sur le même réseau local (Wi-Fi ou câble).
+- Mode Réseau local : le PC et la Switch sur le même réseau local (Wi-Fi ou câble). Rien à ouvrir sur la box (voir [Réseau et ports](#réseau-et-ports)).
+- Mode Google Drive : un compte Google et un accès à Internet, sur n'importe quel réseau.
 
 ## Installation
 
@@ -54,7 +57,7 @@ Téléchargez la dernière version sur la page [Releases](../../releases).
 1. Décompressez `MistyFile-<version>-windows-x64.zip` dans un dossier de votre choix.
 2. Lancez `MistyFile.exe`. Gardez `libwinpthread-1.dll` dans le même dossier.
 3. Si Windows affiche « Windows a protégé votre ordinateur » (l'app n'est pas signée), cliquez sur **Informations complémentaires**, puis **Exécuter quand même**.
-4. Au premier lancement, le pare-feu Windows demande l'accès au réseau : autorisez **les réseaux privés uniquement**. Votre Wi-Fi doit être en profil « Privé ».
+4. Au premier lancement, le pare-feu Windows demande l'accès au réseau : autorisez **les réseaux privés uniquement**. Votre Wi-Fi doit être en profil « Privé ». Si la Switch ne trouve pas le PC, l'app PC vous dit pourquoi et propose de corriger (voir [Réseau et ports](#réseau-et-ports)).
 
 **Sur la Switch**
 1. Copiez `MistyFile.nro` dans le dossier `sdmc:/switch/` de la carte SD.
@@ -125,6 +128,21 @@ Sans le PC (app fermée, PC éteint, pas de Wi-Fi), la Switch affiche toujours l
 
 Ces informations sont gardées dans `sdmc:/config/MistyFile/` : un fichier `offline.txt` de quelques Ko et une icône de 64 Ko au plus par jeu. La carte SD n'est réécrite que lorsque quelque chose change.
 
+### Mode Google Drive (PC et Switch)
+
+Le mode **Google Drive** de l'écran d'accueil range vos sauvegardes dans un dossier « MistyFile » de votre Google Drive. Le PC et la Switch s'y synchronisent chacun de leur côté, sans être sur le même réseau ni allumés en même temps : par exemple, envoyez la sauvegarde depuis la Switch, puis recevez-la sur le PC plus tard.
+
+1. **Compte Google → Se connecter à Google.** MistyFile affiche un code. Sur un téléphone ou un ordinateur, ouvrez `google.com/device`, saisissez le code et autorisez MistyFile. Votre mot de passe n'entre jamais dans MistyFile. Rien d'autre à configurer.
+2. **Ajouter un jeu** à la liste de ce mode : sur la Switch, son emplacement de sauvegarde ; sur le PC, son emplacement sur la Switch et son dossier PC. Sur le PC, un jeu du mode Réseau local peut être copié en un clic.
+3. **Synchroniser**, **Envoyer** et **Recevoir** marchent comme en réseau local, entre cet appareil et le Drive, avec les mêmes états et la même détection des conflits.
+4. Un jeu envoyé par un autre appareil apparaît « Seulement sur Google Drive » : ouvrez-le, ajoutez-le (sur le PC, choisissez son dossier PC), puis synchronisez.
+
+**Deux listes séparées** : le mode Réseau local et le mode Google Drive ont chacun leur liste de jeux et leurs réglages de synchronisation. Ajouter, modifier ou retirer un jeu dans un mode ne change jamais l'autre. Retirer un jeu d'une liste ne supprime aucune sauvegarde.
+
+Sur le Drive, chaque jeu a son dossier : la sauvegarde actuelle et ses anciennes versions, autant que le réglage « Copies de sécurité à garder ». « Supprimer de Google Drive » met le jeu dans la corbeille du Drive (récupérable pendant 30 jours).
+
+Les versions publiées contiennent déjà tout ce qu'il faut. Pour compiler MistyFile vous-même avec le mode Google Drive, suivez [docs/GOOGLE_CLOUD.md](docs/GOOGLE_CLOUD.md).
+
 ### Langue
 
 L'app est en anglais à la première installation. Pour passer en français : **Settings → General → Language**, sur le PC ou la Switch. La langue est commune aux deux apps : la Switch l'envoie au PC à la connexion, et inversement.
@@ -152,6 +170,10 @@ Une sauvegarde vide n'est jamais envoyée, les données reçues sont vérifiées
 - **Clés protégées sur le PC** par Windows (DPAPI).
 - **Garde-fous** : même une Switch associée ne peut pas écrire dans Windows, Program Files, le démarrage automatique, les dossiers Microsoft d'AppData, les profils PowerShell, un disque entier ou un dossier personnel entier, y compris par un raccourci (jonction, nom court comme `PROGRA~1`). Depuis la Switch, on ne peut choisir que des dossiers des disques du PC, jamais un dossier réseau.
 - **Aucun programme reçu** : le PC refuse une sauvegarde qui contient un programme, un script ou un raccourci (`.exe`, `.bat`, `.lnk`, `.ps1`, `.dll`…), et n'exécute jamais rien de ce qu'il reçoit.
+- **Google Drive** : connexion par code, sans mot de passe dans MistyFile. L'accès est limité aux fichiers créés par MistyFile (`drive.file`). L'autorisation est gardée chiffrée : par Windows (DPAPI) sur le PC, avec une clé liée à la console sur la Switch (copiée sur une autre console, elle ne sert à rien). Si vous perdez votre carte SD, retirez l'accès de MistyFile dans votre compte Google (Sécurité → Applications tierces). Les échanges passent en HTTPS, avec les certificats vérifiés (par Windows sur le PC, par le service SSL de la console sur la Switch). Une sauvegarde reçue du Drive passe par les mêmes contrôles qu'en réseau local : SHA-256 vérifié, noms de fichiers dangereux et programmes refusés, taille limitée.
+- **Sur le Drive, les sauvegardes sont des fichiers zip ordinaires** : elles sont protégées par votre compte Google, mais MistyFile ne les chiffre pas. Activez la validation en deux étapes sur votre compte Google.
+
+**Confidentialité** : MistyFile n'a aucun serveur et ne collecte aucune donnée. Voir la [politique de confidentialité](PRIVACY.md).
 
 MistyFile est un projet personnel : son code est public, mais il n'a pas été audité par un spécialiste de la sécurité.
 
@@ -169,14 +191,30 @@ MistyFile est un projet personnel : son code est public, mais il n'a pas été a
 | « Versions incompatibles » | Installez la même version sur le PC et la Switch |
 | « Pas encore de sauvegarde pour ce jeu et cet utilisateur » | Lancez le jeu une fois, sauvegardez, puis réessayez |
 | « Dossier PC refusé » | Choisissez le dossier de sauvegarde du jeu, pas un dossier système ou personnel entier |
+| Un message de Google Drive | Voir le [dépannage de Google Drive](docs/GOOGLE_CLOUD.md#dépannage) |
+| L'app PC indique « Le pare-feu Windows bloque MistyFile » | Cliquez sur **Autoriser sur les réseaux privés** (voir [Réseau et ports](#réseau-et-ports)) |
+| L'app PC indique « Votre réseau est en profil public » | Si c'est votre réseau à la maison, passez-le en « Privé » ; sinon, utilisez le mode Google Drive |
 
 Le **Journal** (PC et Switch) détaille chaque opération.
 
+### Réseau et ports
+
+**Faut-il ouvrir des ports sur la box ?** Non. En mode Réseau local, la Switch se connecte directement au PC, sur votre réseau, sans passer par Internet. Rien n'est à configurer sur la box : ni redirection de ports, ni UPnP.
+
+**Pourquoi des ports, alors ?** Sur un même réseau, la Switch doit savoir à quelle « porte » du PC s'adresser. L'app PC attend la Switch sur trois ports fixes : 47820 et 47822 (TCP), et 47821 (UDP, pour que la Switch trouve le PC toute seule). Le PC refuse toute connexion qui ne vient pas du réseau local, et n'accepte que les Switch associées.
+
+**Qu'est-ce qui peut bloquer ?** Le pare-feu du PC. Si la Switch n'est pas connectée, l'app PC le vérifie et l'explique sur la page des jeux :
+- **Réseau en profil public** : Windows bloque les appareils de ce réseau. Si c'est votre réseau à la maison, passez-le en « Privé » (**Ouvrir les paramètres réseau**, puis les propriétés du réseau). MistyFile ne s'autorise jamais lui-même sur un réseau public.
+- **MistyFile bloqué sur le réseau privé** (par exemple après « Annuler » dans la fenêtre du pare-feu) : **Autoriser sur les réseaux privés**. Windows demande l'autorisation d'un administrateur, puis MistyFile ajoute une règle limitée aux réseaux privés et aux appareils du réseau local, jamais Internet.
+
+Un autre pare-feu (celui d'un antivirus) peut aussi bloquer : autorisez-y MistyFile sur le réseau local. Un Wi-Fi qui isole les appareils (réseau invité, certains réseaux publics) empêche aussi la Switch de voir le PC.
+
+**Et le mode Google Drive ?** Il n'ouvre aucun port : le PC et la Switch se connectent eux-mêmes à Google en HTTPS, comme un navigateur. Il marche donc sur n'importe quel réseau, même là où le mode Réseau local est bloqué.
+
 ## Limites connues
 
-- L'app Switch 0.5 est encore en cours d'essai sur console.
 - Une sauvegarde de jeu officiel doit déjà exister sur la Switch, et elle ne peut pas être agrandie.
-- Réseau local uniquement : pas de synchronisation par Internet pour l'instant.
+- Mode Google Drive sur le PC : les jeux officiels se choisissent depuis la Switch, ou se copient depuis la liste du mode Réseau local (le PC ne voit pas les jeux installés sur la Switch).
 
 ---
 
@@ -191,13 +229,13 @@ git clone https://github.com/Seraphin91/MistyFile.git
 
 | Dossier | Contenu |
 |---|---|
-| `core/` | Code commun PC et Switch : protocole, chiffrement, SHA-256, règles de sécurité, traductions (`core/lang/`) |
-| `ui/`, `remote/` | Écrans communs (Dear ImGui) et logique de l'app Switch |
-| `pc/` | App PC (`pc/gui/`), fausse Switch, tests automatiques |
+| `core/` | Code commun PC et Switch : protocole, chiffrement, SHA-256, règles de sécurité, Google Drive (connexion, fichiers, zip), traductions (`core/lang/`) |
+| `ui/`, `remote/` | Écrans communs (Dear ImGui) et logique de l'app Switch, dont son mode Google Drive |
+| `pc/` | App PC (`pc/gui/`, dont le pare-feu Windows), mode Google Drive, HTTPS (WinHTTP), fausse Switch, faux Google, tests automatiques |
 | `switch/` | Partie propre à la console : écran, manette, accès aux sauvegardes |
 | `tools/` | Logo source, génération des icônes, création des paquets de release |
-| `third_party/imgui/` | [Dear ImGui](https://github.com/ocornut/imgui) |
-| `docs/` | Cahier des charges et captures d'écran |
+| `third_party/` | [Dear ImGui](https://github.com/ocornut/imgui) et [miniz](https://github.com/richgel999/miniz) (zip) |
+| `docs/` | Cahier des charges, architecture, guide Google Cloud et captures d'écran |
 
 ### App PC (Windows)
 
@@ -211,6 +249,8 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 ```
 `build/MistyFile.exe` a besoin de `libwinpthread-1.dll`, copiée dans `build/` à la compilation.
+
+**Google Drive** : le mode Google Drive a besoin d'un identifiant Google Cloud, dans un fichier `google_client.txt` à la racine du projet. Créez-le en suivant [docs/GOOGLE_CLOUD.md](docs/GOOGLE_CLOUD.md), avant de lancer CMake. Ce fichier est ignoré par git : ne le publiez jamais. Sans lui, tout se compile, mais le mode Google Drive reste indisponible.
 
 ### App Switch
 
@@ -229,8 +269,8 @@ Pour l'essayer sans retirer la carte SD : appuyez sur **Y** dans le menu homebre
 build\mistyfile-selftest.exe C:\test\dossier-vide
 build\mistyfile-uitest.exe C:\test\captures
 ```
-- `mistyfile-selftest` : crypto (vecteurs des RFC 4231, 7748, 8439 et 9380), liaison chiffrée, attaques, association, transferts, états, copies, coupures réseau, cache hors ligne, traductions.
-- `mistyfile-uitest` : les vrais écrans PC et Switch dessinés sans fenêtre et enregistrés en PNG, et la navigation à la manette.
+- `mistyfile-selftest` : crypto (vecteurs des RFC 4231, 7748, 8439 et 9380), liaison chiffrée, attaques, association, transferts, états, copies, coupures réseau, cache hors ligne, mode Google Drive (avec un faux Google, sans Internet), traductions.
+- `mistyfile-uitest` : les vrais écrans PC (modes réseau local et Google Drive) et Switch dessinés sans fenêtre et enregistrés en PNG, et la navigation à la manette.
 
 Pour tester sans console, `mistyfile-fake-switch.exe` imite la Switch avec un dossier du PC :
 ```powershell
@@ -243,7 +283,7 @@ build\mistyfile-fake-switch.exe --root C:\test\fausse-switch --ip 127.0.0.1 --lo
 
 1. Copiez `core/lang/fr.inc` en `core/lang/<code>.inc` (par exemple `de.inc`) et traduisez la deuxième colonne. Les `{0}`, `{1}`… sont remplacés par des valeurs et peuvent changer de place.
 2. Ajoutez la langue à `kLanguages` dans `core/i18n.cpp` : code, nom, règle du pluriel, séparateur décimal.
-3. Lancez `mistyfile-selftest` : il signale les textes manquants, inutilisés ou dont les `{0}` ne correspondent pas.
+3. Lancez `mistyfile-selftest` : il signale les textes manquants, inutilisés ou dont les `{0}` ne correspondent pas. Il en montre 8 ; avec la variable `MISTYFILE_SELFTEST_ALL=1`, il les montre tous.
 
 Dans le code, les textes sont écrits en anglais : `tr("Settings")`, `trf("Remove \"{0}\"?", name)`, `trn("{0} game", "{0} games", n)`.
 
@@ -254,14 +294,14 @@ Remplacez `tools/logo.png`, lancez `tools/make_icons.ps1` (il refait `switch/ico
 ### Publier une version
 
 1. Mettez le même numéro de version dans `pc/gui/app.hpp` (`kAppVersion`), `pc/gui/mistyfile.rc` (4 endroits), `switch/Makefile` (`APP_VERSION`) et `switch/source/main.cpp` (`kVersion`), et complétez [CHANGELOG.md](CHANGELOG.md). Le script vérifie que tout concorde.
-2. Lancez `powershell -ExecutionPolicy Bypass -File tools\package_release.ps1`. Le script compile les deux apps à neuf, lance les tests et prépare dans `dist/` le zip Windows, le `.nro` et le fichier `SHA256SUMS.txt`.
-3. Envoyez le code sur GitHub et marquez la version (ici 0.5.1) :
+2. Lancez `powershell -ExecutionPolicy Bypass -File tools\package_release.ps1`. Le script compile les deux apps à neuf, lance les tests et prépare dans `dist/` le zip Windows, le `.nro` et le fichier `SHA256SUMS.txt`. Il s'arrête si `google_client.txt` manque (la release n'aurait pas le mode Google Drive) ou si git ne l'ignore pas.
+3. Envoyez le code sur GitHub et marquez la version (ici 0.6.1) :
    ```bash
    git add .
-   git commit -m "Version 0.5.1"
+   git commit -m "Version 0.6.1"
    git push
-   git tag v0.5.1
-   git push origin v0.5.1
+   git tag v0.6.1
+   git push origin v0.6.1
    ```
 4. Sur GitHub, **Releases > Draft a new release** : choisissez le tag, collez le texte de `dist/<version>/notes.md`, et joignez le zip, le `.nro` et `SHA256SUMS.txt`.
 
