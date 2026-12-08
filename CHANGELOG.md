@@ -2,6 +2,19 @@
 
 Les numéros suivent le [versionnage sémantique](https://semver.org/lang/fr/). Le PC et la Switch doivent toujours avoir la même version.
 
+## [0.8.0] - 2026-12-08
+
+### Fonctionnalités
+- **Images des jeux faites par la Switch en mode Google Drive**, sans le PC ni le mode Réseau local : dès qu'un jeu est ajouté, la Switch prend l'icône du jeu officiel, celle d'un forwarder installé du même nom, ou celle d'un `.nro` rangé avec la save (comme en mode Réseau local). L'image part sur le Drive avec la save.
+- **Choisir l'image sur la Switch en mode Google Drive** : ligne « Icône » de la page du jeu (automatique, jeu ou forwarder installé, fichier `.nro`), et ligne « Forwarder (optionnel) » à l'ajout d'un jeu. L'image choisie remplace celle du Drive, puis arrive sur les PC.
+- **Chaque appareil garde sa copie des images** : le PC garde l'image reçue du Drive et l'affiche en premier, même si le Drive ne l'a plus. L'image d'un jeu du mode Réseau local du PC ne part sur le Drive que si le jeu n'en a pas encore, ou si elle est changée sur le PC.
+- **Retirer un jeu en mode Google Drive** (PC et Switch) : trois choix, **Annuler**, **Retirer de la liste** (rien n'est effacé) ou **Effacer aussi de Google Drive** (save, anciennes versions et image dans la corbeille du Drive, pour tous les appareils).
+- PC en mode Google Drive : la page « Ajouter un jeu » devient **« Comment ajouter un jeu ? »**. Les jeux s'ajoutent sur la Switch ; le PC les trouve sur le Drive (« Seulement sur Google Drive ») et leur choisit un dossier.
+- Mode Google Drive : **Vérifier** devient **Actualiser** (et **Tout actualiser**).
+
+### Sécurité
+- Images JPEG de la console lues par un décodeur écrit pour MistyFile (aucune nouvelle bibliothèque) : tout est vérifié, un fichier abîmé ou trafiqué est refusé, jamais lu hors limites. Testé face au décodeur de Windows.
+
 ## [0.7.0] - 2026-12-08
 
 ### Fonctionnalités

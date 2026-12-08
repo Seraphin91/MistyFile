@@ -952,11 +952,7 @@ void testModel(const fs::path& work, uint16_t portBase, const Check& check) {
     localGame.pcDir = pc::pathToUtf8(lunaPc);
     const std::string lunaLocal = ctl.addGame(localGame, err);
     CHECK(!lunaLocal.empty(), "jeu ajoute au mode local", err);
-    const std::vector<model::NewGame> offer = cm->importable();
-    CHECK(offer.size() == 1 && offer[0].sdPath == localGame.sdPath && offer[0].pcDir == localGame.pcDir &&
-              offer[0].name == localGame.name,
-          "mode Drive : le jeu du mode local est propose a la copie (seulement ceux absents de sa liste)");
-    model::NewGame copy = offer.empty() ? localGame : offer[0];
+    model::NewGame copy = localGame;  // même emplacement et même dossier, dans la liste du mode Drive
     copy.name = "Luna (Drive)";
     const std::string lunaDrive = cm->addGame(copy, err);
     ui.settle();
@@ -966,7 +962,7 @@ void testModel(const fs::path& work, uint16_t portBase, const Check& check) {
     for (const auto& lg : ctl.config().games) {
         if (lg.id == lunaLocal) lunaCfg = &lg;
     }
-    CHECK(!lunaDrive.empty() && lunaDrive != lunaLocal && cm->importable().empty() && ui.verdict(lunaDrive) == Verdict::UpToDate &&
+    CHECK(!lunaDrive.empty() && lunaDrive != lunaLocal && ui.verdict(lunaDrive) == Verdict::UpToDate &&
               lunaCfg && lunaCfg->name == "Luna (local)" && lunaCfg->lastHash.empty() && lunaCfg->lastSync.empty() &&
               ctl.config().games.size() == 1 && readFile(o.dataDir / "config.ini").find("drive_") == std::string::npos,
           "copie dans la liste du mode Drive, synchronisee : le jeu du mode local n'a pas change (nom, reference)");

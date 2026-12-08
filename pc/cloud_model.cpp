@@ -521,20 +521,22 @@ void CloudModel::rebuild() {
     for (const auto& l : controller_.games()) localInfo[l.id] = &l;
     iconIds_.clear();
     driveIconIds_.clear();
-    // Sans image ici : celle reçue du Drive (envoyée par la Switch ou un autre PC).
+    // L'image du Drive (faite par la Switch, ou mise par un appareil), gardée ici ; sinon celle du
+    // jeu au même emplacement en mode local.
     const auto lendIcon = [&](const std::string& key, model::GameInfo& info) {
+        auto drive = driveIcons_.find(key);
+        if (drive != driveIcons_.end()) {
+            driveIconIds_[info.id] = key;
+            info.iconVersion = drive->second.version;
+            return;
+        }
         auto local = localByKey.find(key);
         auto shown = local == localByKey.end() ? localInfo.end() : localInfo.find(local->second->id);
         if (shown != localInfo.end() && shown->second->iconVersion != 0) {
             iconIds_[info.id] = local->second->id;
             info.iconVersion = shown->second->iconVersion;
             info.iconSource = shown->second->iconSource;
-            return;
         }
-        auto drive = driveIcons_.find(key);
-        if (drive == driveIcons_.end()) return;
-        driveIconIds_[info.id] = key;
-        info.iconVersion = drive->second.version;
     };
 
     games_.clear();
@@ -742,6 +744,26 @@ bool CloudModel::updateGame(const std::string& id, const std::string& key, const
         ng.pcDir = values[0];
         return !addGame(ng, err).empty();
     }
+    if (key == "remove-drive" && values.empty()) {
+        // Retiré de la liste, puis ses saves et son image mises dans la corbeille du Drive : il
+        // reste affiché (même identifiant) comme jeu seulement sur le Drive jusqu'à la fin.
+        const std::string driveKey = cloud::gameKey(g->loc);
+        if (!online() || states_[id].pending > 0) {
+            err = tr("Unable to apply the change");
+            return false;
+        }
+        const bool onDrive = snap_ && snap_->find(driveKey);
+        removeGame(id);
+        if (onDrive) {
+            driveIds_[driveKey] = id;
+            Job job;
+            job.kind = Job::Kind::Trash;
+            job.key = driveKey;
+            job.id = id;
+            queue(std::move(job));
+        }
+        return true;
+    }
     if (values.size() != 1) {
         err = tr("Unable to apply the change");
         return false;
@@ -849,7 +871,6 @@ void CloudModel::prepareIcons(Job& job) {
         if (!image || image->version == 0 || image->width <= 0) continue;
         const std::string key = cloud::gameKey(l.loc);
         localByKey.emplace(key, l.id);
-        job.ownIcons.insert(key);
     }
     const cloud::Snapshot* snap = snap_.get();
     for (auto& t : job.games) {
@@ -902,24 +923,6 @@ void CloudModel::pruneDriveIcons() {
         it = driveIcons_.erase(it);
         dirty_ = true;
     }
-}
-
-std::vector<model::NewGame> CloudModel::importable() const {
-    std::vector<model::NewGame> out;
-    for (const auto& l : controller_.config().games) {
-        if (!l.switchConfigured() || !l.pcConfigured() || list_.findKey(cloud::gameKey(l.loc))) continue;
-        model::NewGame ng;
-        ng.official = l.loc.kind == agent::Location::Kind::Official;
-        ng.name = l.name;
-        ng.sdPath = l.loc.path;
-        ng.titleId = l.loc.titleId;
-        ng.userId = l.loc.userId;
-        ng.titleName = l.titleName;
-        ng.userName = l.userName;
-        ng.pcDir = l.pcDir;
-        out.push_back(std::move(ng));
-    }
-    return out;
 }
 
 void CloudModel::listSd(const std::string& path, ui::RowsCallback cb) { controller_.listSd(path, std::move(cb)); }
@@ -1197,10 +1200,11 @@ void CloudModel::runSync(const Job& job) {
     });
 }
 
-// Images, après une vérification ou une synchro : celle de ce PC (jeu du mode local au même
-// emplacement) va sur le Drive si elle a changé depuis son dernier envoi, ou si le Drive n'en a
-// pas ; celles des autres appareils sont reçues pour les jeux qui n'ont pas d'image ici. Un échec
-// est sans gravité : c'est refait à la prochaine vérification. true : le Drive a changé.
+// Images, après une vérification ou une synchro. Celle du Drive passe en premier (faite par la
+// Switch, ou mise par un appareil) : reçue et gardée ici si elle est nouvelle ou a changé. Celle
+// de ce PC (jeu du mode local au même emplacement) n'y va que si le Drive n'en a pas, ou si elle a
+// changé ici depuis son dernier envoi (image choisie sur le PC). Un échec est sans gravité : c'est
+// refait à la prochaine vérification. true : le Drive a changé.
 bool CloudModel::syncIcons(const Job& job, cloud::Snapshot& snap) {
     bool changed = false;
     std::set<std::string> sent;
@@ -1208,7 +1212,11 @@ bool CloudModel::syncIcons(const Job& job, cloud::Snapshot& snap) {
         if (!t.icon || drive_->cancelled()) continue;
         const cloud::RemoteGame* r = snap.find(t.key);
         if (!r || !r->hasSave) continue;  // jeu pas encore sur le Drive : à son premier envoi
-        if (r->hasIcon && t.iconRef == t.iconVersion) continue;
+        if (r->hasIcon && (t.iconRef == t.iconVersion || t.iconRef.empty())) {
+            // Jamais envoyée d'ici : celle du Drive est gardée ; un changement ici l'emportera.
+            if (t.iconRef.empty()) post([this, id = t.id, version = t.iconVersion] { recordIcon(id, version); });
+            continue;
+        }
         std::string file, err;
         if (!png::encode(t.icon->width, t.icon->height, t.icon->rgba.data(), file)) continue;
         if (!store_->putIcon(snap, t.key, t.meta, file, err)) {
@@ -1222,9 +1230,16 @@ bool CloudModel::syncIcons(const Job& job, cloud::Snapshot& snap) {
         sent.insert(t.key);
         changed = true;
         post([this, id = t.id, version = t.iconVersion] { recordIcon(id, version); });
+        // Gardée comme image du Drive : la même partout, même si le Drive ne l'a plus.
+        const uint32_t version = cloud::iconVersion(cloud::iconHash(file));
+        ui::IconImage image;
+        const fs::path path = iconDir_ / pathFromUtf8(t.key + "-" + hex8(version) + ".png");
+        if (iconFromPng(file, version, image) && writeFile(path, file, err)) {
+            post([this, key = t.key, version, path, image] { storeDriveIcon(key, version, path, image); });
+        }
     }
     for (const auto& [key, r] : snap.games) {
-        if (!r.hasIcon || job.ownIcons.count(key) || sent.count(key) || drive_->cancelled()) continue;
+        if (!r.hasIcon || sent.count(key) || drive_->cancelled()) continue;
         const uint32_t version = cloud::iconVersion(r.icon.hash);
         auto have = job.iconHave.find(key);
         auto fetched = iconsFetched_.find(key);
@@ -1471,6 +1486,7 @@ void CloudModel::runTrash(const Job& job) {
             driveIds_.erase(key);
             controller_.addLog("Google Drive · " + std::string(tr("Game moved to the Google Drive trash.")));
         }
+        if (!ok) controller_.addLog("Google Drive · " + err);
         finishGame(id, ok, ok ? std::string() : trf("Google Drive: {0}", err));
         transfers_--;
     });

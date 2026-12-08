@@ -29,6 +29,10 @@ struct ListGame {
     std::string from;                 // origine de cette copie : "pc" ou "switch" (cet appareil), "drive", ""
     int backupsKeep = -1;             // copies propres à ce jeu (-1 : réglage général)
     std::string icon;                 // PC : version (8 chiffres hexadécimaux) de son image déjà mise sur le Drive
+    // Switch : d'où vient l'image faite ici ("" : automatique, "auto-none" : rien trouvé,
+    // "title:<title ID>" : jeu ou forwarder installé, "nro:<chemin>" : fichier .nro).
+    std::string iconSource;
+    bool iconSend = false;            // Switch : image choisie ici, à mettre sur le Drive (remplace la sienne)
 };
 
 struct GameList {
@@ -58,6 +62,8 @@ bool makeGame(const GameList& list, const model::NewGame& ng, ListGame& out, std
 std::string gameName(const std::string& text);
 // Copies propres à un jeu, telles qu'envoyées par l'interface : "-1" (réglage général) à "100".
 bool backupsValue(const std::string& text, int& out);
+// Source d'image d'un jeu (voir ListGame::iconSource) : chemin .nro vérifié comme une demande du réseau.
+bool validIconSource(const std::string& source);
 
 // Synchro terminée : nouvelle référence, et date et origine si une copie a eu lieu (from non vide).
 // Renvoie true si quelque chose a changé (à enregistrer).

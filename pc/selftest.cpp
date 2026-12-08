@@ -27,6 +27,7 @@
 #include "fs_tree.hpp"
 #include "i18n.hpp"
 #include "icons.hpp"
+#include "jpeg.hpp"
 #include "net.hpp"
 #include "pc_util.hpp"
 #include "png.hpp"
@@ -1217,6 +1218,53 @@ int main(int argc, char** argv) {
         check(pc::saveIcon(iconFile, decoded, err) && pc::loadIcon(iconFile, reloaded) &&
                   reloaded.rgba == decoded.rgba,
               "image enregistree puis relue");
+    }
+    {
+        // Décodeur JPEG de la Switch (mode Google Drive) face à l'image d'origine : un dégradé
+        // aux côtés qui ne sont pas des multiples de 16 (bords des blocs).
+        pc::Image src;
+        src.width = 77;
+        src.height = 53;
+        src.rgba.resize(static_cast<size_t>(src.width) * src.height * 4);
+        for (int y = 0; y < src.height; ++y) {
+            for (int x = 0; x < src.width; ++x) {
+                uint8_t* p = &src.rgba[(static_cast<size_t>(y) * src.width + x) * 4];
+                p[0] = static_cast<uint8_t>(x * 3);
+                p[1] = static_cast<uint8_t>(y * 4);
+                p[2] = static_cast<uint8_t>(255 - x * 2);
+                p[3] = 255;
+            }
+        }
+        std::string grad;
+        check(pc::encodeJpeg(src, grad, err), "degrade JPEG " + err);
+        int w = 0, h = 0;
+        std::vector<uint8_t> rgba;
+        const bool decoded = jpeg::decode(grad, 1024, w, h, rgba);
+        double diff = 0;
+        if (decoded && w == src.width && h == src.height && rgba.size() == src.rgba.size()) {
+            for (size_t i = 0; i < rgba.size(); ++i) diff += std::abs(int(rgba[i]) - int(src.rgba[i]));
+            diff /= double(rgba.size());
+        }
+        check(decoded && w == 77 && h == 53 && diff < 4.0, "JPEG decode par MistyFile (ecart " + std::to_string(diff) + ")");
+        check(jpeg::decode(jpeg, 1024, w, h, rgba) && w == 64 && rgba[0] > 185 && rgba[0] < 215 && rgba[1] < 55 &&
+                  rgba[3] == 255,
+              "JPEG uni decode");
+        check(!jpeg::decode(grad, 64, w, h, rgba), "JPEG plus grand que la limite refuse");
+        check(!jpeg::decode(grad.substr(0, grad.size() / 2), 1024, w, h, rgba), "JPEG coupe refuse");
+        check(!jpeg::decode(std::string(), 1024, w, h, rgba) && !jpeg::decode(randomData(4000, 3), 1024, w, h, rgba),
+              "fichier qui n'est pas un JPEG refuse");
+        std::string progressive = grad;
+        const size_t sof = progressive.find("\xFF\xC0", 0, 2);
+        if (sof != std::string::npos) progressive[sof + 1] = '\xC2';
+        check(sof != std::string::npos && !jpeg::decode(progressive, 1024, w, h, rgba), "JPEG progressif refuse");
+        // Octets au hasard dans les données : jamais de plantage.
+        std::mt19937 rng(7);
+        for (int i = 0; i < 300; ++i) {
+            std::string bad = grad;
+            for (int k = 0; k < 8; ++k) bad[rng() % bad.size()] = static_cast<char>(rng());
+            jpeg::decode(bad, 1024, w, h, rgba);
+        }
+        check(true, "JPEG abimes sans plantage");
     }
 
     // --- Coupures

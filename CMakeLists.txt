@@ -64,10 +64,12 @@ add_library(sb_core STATIC
     core/cloud.cpp
     core/crypto.cpp
     core/drive_list.cpp
+    core/game_icon.cpp
     core/google.cpp
     core/http.cpp
     core/http1.cpp
     core/i18n.cpp
+    core/jpeg.cpp
     core/json.cpp
     core/model.cpp
     core/net.cpp

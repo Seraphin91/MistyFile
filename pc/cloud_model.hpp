@@ -4,10 +4,11 @@
 //
 // Ce mode a sa propre liste de jeux (drive_games.json, core/drive_list), séparée de celle du mode
 // local (config.ini) : ses références, noms et réglages de synchro ne touchent jamais à ceux du
-// mode local. Un jeu du mode local peut seulement y être copié (importable) et lui prêter son image.
-// Images : celle du jeu du mode local au même emplacement est mise sur le Drive (une fois par
-// changement), pour la Switch et les autres PC ; un jeu sans image ici montre celle du Drive
-// (gardée dans drive_icons\<clé>-<version>.png).
+// mode local. Ses jeux sont ajoutés sur la Switch (en mode Google Drive) : ce PC les trouve sur le
+// Drive et leur choisit un dossier.
+// Images : celle du Drive (faite par la Switch, ou mise par un appareil) est reçue et gardée ici
+// (drive_icons\<clé>-<version>.png) : affichée même si le Drive ne l'a plus. Sans elle, celle du
+// jeu du mode local au même emplacement, qui part alors sur le Drive (et quand elle change ici).
 // Une save va sur le Drive en un fichier zip (core/zip), rangé par core/cloud. Le statut d'un
 // jeu suit la même règle qu'en mode local, avec la référence gardée dans cette liste.
 // Tout se passe sur le thread de l'interface, sauf les travaux (vérifier, envoyer, recevoir,
@@ -87,7 +88,8 @@ public:
     void check(const std::string& id) override;
     void checkAll() override;
     std::string addGame(const model::NewGame& game, std::string& err) override;
-    // key : "name" [nom], "backups" [nombre], "pc" [dossier]. Jeu seulement sur le Drive : "pc" l'ajoute.
+    // key : "name" [nom], "backups" [nombre], "pc" [dossier], "remove-drive" [] (retiré de la liste et
+    // mis dans la corbeille du Drive). Jeu seulement sur le Drive : "pc" l'ajoute.
     bool updateGame(const std::string& id, const std::string& key, const std::vector<std::string>& values,
                     std::string& err) override;
     // Jeu de la liste : retiré de la liste. Jeu seulement sur le Drive : mis dans la corbeille du Drive.
@@ -100,7 +102,6 @@ public:
     void listTitles(const std::string& userId, ui::RowsCallback cb) override;
     void listApps(ui::RowsCallback cb) override;
     void listPc(const std::string& path, bool withImages, ui::RowsCallback cb) override;
-    std::vector<model::NewGame> importable() const override;
 
 private:
     struct GameTask {  // copie d'un jeu pour le thread du Drive
@@ -126,8 +127,7 @@ private:
         std::string device;  // nom du PC, écrit avec les saves envoyées
         unsigned gen = 0;    // SignIn : numéro de la tentative
         std::string token;   // SignOut : autorisation précise à annuler ("" : celle du compte)
-        // Check, Sync : jeux qui ont l'image de ce PC (rien à recevoir), images du Drive déjà gardées.
-        std::set<std::string> ownIcons;
+        // Check, Sync : images du Drive déjà gardées ici.
         std::map<std::string, uint32_t> iconHave;  // clé -> version
     };
     struct DriveIcon {  // image reçue du Drive (thread de l'interface)

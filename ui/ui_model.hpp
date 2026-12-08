@@ -72,9 +72,6 @@ public:
     // Hors ligne avec un état gardé (Switch) : date de ce dernier état, "jj/mm/aaaa hh:mm" ; sinon "".
     virtual std::string offlineSince() const { return ""; }
 
-    // Mode Google Drive du PC : jeux de la liste du mode local qui peuvent être copiés dans la sienne
-    // (emplacement, dossier du PC, nom). Seulement copiés : les deux listes restent séparées.
-    virtual std::vector<model::NewGame> importable() const { return {}; }
 };
 
 // Compte Google du mode Google Drive (PC et Switch), tel que l'interface l'affiche.

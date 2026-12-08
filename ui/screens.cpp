@@ -470,6 +470,8 @@ void Screens::ask(DialogSpec spec) {
     d->danger = spec.danger;
     d->onYes = std::move(spec.onYes);
     d->onNo = std::move(spec.onNo);
+    d->altLabel = std::move(spec.altLabel);
+    d->onAlt = std::move(spec.onAlt);
     queued_.push_back(std::move(d));
 }
 
@@ -1025,7 +1027,7 @@ void Screens::drawSidebar(const ImVec2& min, const ImVec2& max) {
         const float bottomH = static_cast<float>(bottomCount) * rowH + em(0.7f);
         const float topH = std::max(rowH * 2.0f, ImGui::GetContentRegionAvail().y - bottomH);
         ImGui::BeginChild("##sidetop", ImVec2(0.0f, topH), ImGuiChildFlags_NavFlattened);
-        special("add", "##add", tr("Add a game"), Glyph::Add);
+        special("add", "##add", cloud() ? tr("How to add a game?") : tr("Add a game"), Glyph::Add);
         for (const auto& x : extras_) {
             if (!x.bottom) extra(x);
         }
@@ -1215,7 +1217,7 @@ void Screens::pageAll() {
     if (flow.add(modeLabelAll(SyncMode::Smart), ButtonStyle::Primary, online && any)) askSyncAll(SyncMode::Smart);
     if (flow.add(modeLabelAll(sendMode()), ButtonStyle::Normal, online && any)) askSyncAll(sendMode());
     if (flow.add(modeLabelAll(fetchMode()), ButtonStyle::Normal, online && any)) askSyncAll(fetchMode());
-    if (flow.add(tr("Check all"), ButtonStyle::Normal, online && any)) model_.checkAll();
+    if (flow.add(cloud() ? tr("Refresh all") : tr("Check all"), ButtonStyle::Normal, online && any)) model_.checkAll();
     if (!online) {
         spacing(0.3f);
         textDim(offlineNote());
@@ -1224,7 +1226,8 @@ void Screens::pageAll() {
 
     sectionTitle(tr("Games"));
     if (games.empty()) {
-        textDim(tr("No games yet. Choose \"Add a game\" on the left."));
+        textDim(cloud() && !sw() ? tr("No games yet. Choose \"How to add a game?\" on the left.")
+                                 : tr("No games yet. Choose \"Add a game\" on the left."));
         return;
     }
     bool first = true;
@@ -1282,7 +1285,7 @@ void Screens::pageGame(const GameInfo& g) {
     }
     if (flow.add(modeLabel(sendMode()), ButtonStyle::Normal, can)) askSync(g.id, sendMode());
     if (flow.add(modeLabel(fetchMode()), ButtonStyle::Normal, can)) askSync(g.id, fetchMode());
-    if (flow.add(tr("Check"), ButtonStyle::Normal, can)) model_.check(g.id);
+    if (flow.add(cloud() ? tr("Refresh") : tr("Check"), ButtonStyle::Normal, can)) model_.check(g.id);
 
     sectionTitle(tr("Save data"));
     // Mode Google Drive : « pc » est cet appareil (ce PC, ou cette Switch), « sw » Google Drive.
@@ -1345,7 +1348,8 @@ void Screens::pageGame(const GameInfo& g) {
                        col::kValue, editable && g.pending == 0)) {
         choosePcFolder(id);
     }
-    if (!cloud() && listRow("##icon", tr("Icon"), iconSourceText(g.iconSource), col::kValue, editable)) {
+    // Image : choisie sur la Switch (en mode Google Drive, faite ici puis mise sur le Drive).
+    if ((!cloud() || (cloudSw && !driveOnly)) && listRow("##icon", tr("Icon"), iconSourceText(g.iconSource), col::kValue, editable)) {
         push(PageKind::IconChoice, Purpose::Value, tr("Game icon"), id);
     }
     // Copies de sécurité de ce jeu : la plus ancienne part quand le nombre est atteint.
@@ -1376,6 +1380,35 @@ void Screens::pageGame(const GameInfo& g) {
     const char* removeLabel = driveOnly ? tr("Delete from Google Drive") : tr("Remove this game from the list");
     if (listRow("##remove", removeLabel, "", col::kValue, editable && g.pending == 0 && (!driveOnly || online),
                 col::kRed)) {
+        const auto gone = [this] {
+            select("all");
+            focusSidebar_ = true;
+        };
+        if (cloud() && !driveOnly && online && g.swExists) {
+            // Mode Google Drive, jeu aussi sur le Drive : le retirer d'ici seulement, ou l'effacer aussi
+            // du Drive (pour tous les appareils).
+            DialogSpec spec;
+            spec.title = trf("Remove \"{0}\"?", name);
+            spec.text = cloudSw ? tr("Remove it from this Switch's list only: its save data stays on Google Drive and on this Switch. Or also delete it from Google Drive, for all your devices: its save data, old versions and image go to the Google Drive trash (recoverable for 30 days).")
+                                : tr("Remove it from this PC's list only: its save data stays on Google Drive and on the PC. Or also delete it from Google Drive, for all your devices: its save data, old versions and image go to the Google Drive trash (recoverable for 30 days).");
+            spec.altLabel = tr("Remove from the list");
+            spec.yesLabel = tr("Also delete from Google Drive");
+            spec.danger = true;
+            spec.onAlt = [this, id, gone] {
+                model_.removeGame(id);
+                gone();
+            };
+            spec.onYes = [this, id, gone] {
+                std::string err;
+                if (!model_.updateGame(id, "remove-drive", {}, err)) {
+                    showError(err);
+                    return;
+                }
+                gone();
+            };
+            ask(std::move(spec));
+            return;
+        }
         std::string text;
         if (driveOnly) {
             text = tr("Its save data and old versions on Google Drive go to the Google Drive trash (recoverable for 30 days).");
@@ -1406,36 +1439,23 @@ void Screens::resetDraft() {
 }
 
 void Screens::pageAdd() {
-    // Mode Google Drive : la liste de ce mode, à part de celle du mode local.
-    //  - PC : la Switch n'est pas là pour choisir l'emplacement de la save : un jeu du mode local
-    //    se copie (emplacement, dossier, nom), ou le dossier de la save sur la carte SD se tape ;
-    //  - Switch : tout se choisit sur cette console, sans dossier du PC.
-    const bool cloudPc = cloud() && !sw();
-    const bool cloudSw = cloud() && sw();
-    pageTitle(tr("Add a game"), cloudSw   ? tr("Its save data will be synced between this Switch and Google Drive.")
-                                : cloudPc ? tr("Its save data will be synced between Google Drive and a PC folder.")
-                                          : tr("Its save data will be synced between the Switch and a PC folder."));
-    const float valueW = ImGui::GetContentRegionAvail().x * 0.55f;
-
-    if (cloudPc) {
-        const std::vector<model::NewGame> offer = model_.importable();
-        if (!offer.empty()) {
-            sectionTitle(tr("Copy a game from local network mode"));
-            textDim(tr("Its save location, PC folder and name are copied. The two lists stay separate: changing one never changes the other."));
-            for (size_t i = 0; i < offer.size(); ++i) {
-                const model::NewGame& ng = offer[i];
-                std::string where = ng.official ? (ng.titleName.empty() ? ng.titleId : ng.titleName) : fitTail(ng.sdPath, valueW);
-                if (ng.official && !ng.userName.empty()) where += " · " + ng.userName;
-                const std::string rowId = "##copy" + std::to_string(i);
-                if (listRow(rowId.c_str(), ng.name, where)) {
-                    draft_ = ng;
-                    draftNameEdited_ = true;
-                    draftForwarderId_.clear();
-                    draftForwarderName_.clear();
-                }
-            }
-        }
+    if (cloud() && !sw()) {
+        // PC, mode Google Drive : les jeux s'ajoutent sur la Switch, qui lit leur emplacement, leur
+        // save et leur image ; ce PC les reçoit du Drive et leur donne un dossier.
+        pageTitle(tr("How to add a game?"), tr("In Google Drive mode, games are added on the Switch."));
+        textColored(col::kText, tr("1. On the Switch, open MistyFile in Google Drive mode, choose \"Add a game\", then sync it: its save data and image go to Google Drive."));
+        spacing(0.4f);
+        textColored(col::kText, tr("2. Here, choose \"Refresh all\" in All games: the game appears in the list, marked \"Only on Google Drive\"."));
+        spacing(0.4f);
+        textColored(col::kText, tr("3. Open it and choose its PC folder: it is added to this PC, ready to sync."));
+        return;
     }
+    // Mode Google Drive sur la Switch : la liste de ce mode, à part de celle du mode local ; tout
+    // se choisit sur cette console, sans dossier du PC.
+    const bool cloudSw = cloud() && sw();
+    pageTitle(tr("Add a game"), cloudSw ? tr("Its save data will be synced between this Switch and Google Drive.")
+                                        : tr("Its save data will be synced between the Switch and a PC folder."));
+    const float valueW = ImGui::GetContentRegionAvail().x * 0.55f;
 
     sectionTitle(tr("Game type (cannot be changed later)"));
     if (optionRow("##hb", "Homebrew", tr("Save data in a folder on the SD card"), !draft_.official)) draft_.official = false;
@@ -1447,24 +1467,15 @@ void Screens::pageAdd() {
     if (draft_.official) {
         std::string value = draft_.titleName;
         if (!draft_.userName.empty()) value += " · " + draft_.userName;
-        if (cloudPc) {
-            // Le jeu et le profil se lisent sur la console : seulement par copie du mode local.
-            infoRow(tr("Game and user"), value.empty() ? std::string(tr("None")) : value);
-        } else if (listRow("##title", tr("Game and user"), value.empty() ? std::string(tr("Choose…")) : value)) {
-            chooseTitle("");
-        }
-    } else if (cloudPc) {
-        if (listRow("##sd", tr("Switch save folder"), draft_.sdPath.empty() ? std::string(tr("Type…")) : fitTail(draft_.sdPath, valueW))) {
-            editText(tr("Switch save folder"), draft_.sdPath.empty() ? std::string("sdmc:/") : draft_.sdPath,
-                     [this](const std::string& path) { draft_.sdPath = path; });
-        }
+        if (listRow("##title", tr("Game and user"), value.empty() ? std::string(tr("Choose…")) : value)) chooseTitle("");
     } else {
         if (listRow("##sd", tr("Switch save folder"), draft_.sdPath.empty() ? std::string(tr("Choose…")) : fitTail(draft_.sdPath, valueW))) {
             chooseSdFolder("");
         }
-        // Forwarder déjà installé sur l'écran d'accueil : son image devient celle du jeu (mode local).
-        if (!cloud() && listRow("##fwd", tr("Forwarder (optional)"), draftForwarderName_.empty() ? std::string(tr("None")) : draftForwarderName_,
-                                col::kValue, model_.online())) {
+        // Forwarder déjà installé sur l'écran d'accueil : son image devient celle du jeu (en mode
+        // Google Drive, lue sur cette Switch : pas besoin d'être connecté).
+        if (listRow("##fwd", tr("Forwarder (optional)"), draftForwarderName_.empty() ? std::string(tr("None")) : draftForwarderName_,
+                    col::kValue, cloudSw || model_.online())) {
             chooseForwarder();
         }
     }
@@ -1496,11 +1507,7 @@ void Screens::pageAdd() {
     }
     if (!ready) {
         spacing(0.3f);
-        if (!hasLocation && cloudPc) {
-            textDim(draft_.official
-                        ? tr("An official game is read on the console: copy it from local network mode (above), or add it in Google Drive mode on the Switch. It then appears here, ready to be added to this PC.")
-                        : tr("Type the folder of the save data on the Switch's SD card, for example sdmc:/switch/MyGame/saves."));
-        } else if (!hasLocation) {
+        if (!hasLocation) {
             textDim(draft_.official ? tr("Choose the game and user on the Switch.") : tr("Choose the save folder on the Switch."));
         } else {
             textDim(tr("Choose the PC folder where the save data will be stored."));
@@ -2125,10 +2132,13 @@ void Screens::pageIconChoice(Page& p) {
         pop();
         return;
     }
-    pageTitle(p.title, tr("Icon shown in the game list."));
+    // Mode Google Drive (Switch seulement) : l'image se lit sur cette console, puis va sur le Drive
+    // pour les autres appareils ; pas d'image du PC ni de logo à la place.
+    const bool cloudSw = cloud() && sw();
+    pageTitle(p.title, cloudSw ? tr("Icon shown in the game list, here and on your other devices.") : tr("Icon shown in the game list."));
     const std::string id = g->id;
     const std::string src = g->iconSource;
-    const bool online = model_.online();
+    const bool online = model_.online() || cloudSw;
 
     const ImVec2 at = ImGui::GetCursorScreenPos();
     gameIcon(*g, at, em(5.0f));
@@ -2162,7 +2172,9 @@ void Screens::pageIconChoice(Page& p) {
         loadSd(browser.token, "sdmc:/switch");
         return;
     }
-    if (platform_.hasFileDialogs()) {
+    if (cloudSw) {
+        // Rien d'autre : l'image vient de la Switch.
+    } else if (platform_.hasFileDialogs()) {
         if (listRowSub("##file", tr("Image from the PC…"), tr("PNG, JPG, BMP or GIF file"), src == "file" ? tr("Current") : "")) {
             const std::string path = platform_.pickImageFile();
             if (!path.empty()) {
@@ -2178,7 +2190,7 @@ void Screens::pageIconChoice(Page& p) {
         loadPc(browser.token, "");
         return;
     }
-    if (optionRow("##none", tr("Default icon"), tr("The MistyFile logo"), src == "none")) {
+    if (!cloudSw && optionRow("##none", tr("Default icon"), tr("The MistyFile logo"), src == "none")) {
         pop();
         model_.setIcon(id, "none", "");
         return;
@@ -2282,7 +2294,7 @@ void Screens::drawDialog() {
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(em(1.6f), em(1.3f)));
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(em(0.6f), em(0.45f)));
     ImGui::PushStyleColor(ImGuiCol_PopupBg, IM_COL32(56, 56, 56, 255));
-    enum class Result { None, Yes, No, Dismissed } result = Result::None;
+    enum class Result { None, Yes, No, Alt, Dismissed } result = Result::None;
     std::string text;
     if (ImGui::BeginPopupModal(popupId, nullptr,
                                ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
@@ -2316,20 +2328,46 @@ void Screens::drawDialog() {
         const std::string yes = d.kind == Dialog::Kind::Message ? "OK" : d.yesLabel;
         const bool hasNo = !noLabel.empty();
         const bool hasYes = !yes.empty();
+        const bool hasAlt = ask && !d.altLabel.empty();
+        const float gap = em(0.6f);
         const float wYes = hasYes ? buttonWidth(yes.c_str()) : 0.0f;
         const float wNo = hasNo ? buttonWidth(noLabel.c_str()) : 0.0f;
-        const float total = wYes + wNo + (hasYes && hasNo ? em(0.6f) : 0.0f);
-        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, ImGui::GetContentRegionAvail().x - total));
-        if (hasNo) {
-            if (d.focusFrames > 0 && (d.danger || !hasYes)) focusNext();
-            if (button((noLabel + "##no").c_str(), ButtonStyle::Normal, wNo)) result = Result::No;
-            if (hasYes) ImGui::SameLine(0.0f, em(0.6f));
-        }
-        if (hasYes) {
-            if (d.focusFrames > 0 && (!d.danger || !hasNo) && d.kind != Dialog::Kind::Text) focusNext();
-            if (button((yes + "##yes").c_str(), d.danger ? ButtonStyle::Danger : ButtonStyle::Primary, wYes)) {
+        const float wAlt = hasAlt ? buttonWidth(d.altLabel.c_str()) : 0.0f;
+        const int count = (hasYes ? 1 : 0) + (hasNo ? 1 : 0) + (hasAlt ? 1 : 0);
+        const float total = wYes + wNo + wAlt + gap * static_cast<float>(std::max(0, count - 1));
+        // Trois choix trop larges pour une ligne : les uns sous les autres, toute la largeur.
+        const float full = ImGui::GetContentRegionAvail().x;
+        const bool stacked = hasAlt && total > full;
+        // Curseur au départ : "non" si le choix est risqué, sinon "oui".
+        const bool focusNo = hasNo && (d.danger || !hasYes);
+        auto noButton = [&](float w) {
+            if (d.focusFrames > 0 && focusNo) focusNext();
+            if (button((noLabel + "##no").c_str(), ButtonStyle::Normal, w)) result = Result::No;
+        };
+        auto altButton = [&](float w) {
+            if (button((d.altLabel + "##alt").c_str(), ButtonStyle::Normal, w)) result = Result::Alt;
+        };
+        auto yesButton = [&](float w) {
+            if (d.focusFrames > 0 && !focusNo && d.kind != Dialog::Kind::Text) focusNext();
+            if (button((yes + "##yes").c_str(), d.danger ? ButtonStyle::Danger : ButtonStyle::Primary, w)) {
                 result = Result::Yes;
             }
+        };
+        if (stacked) {
+            altButton(full);
+            if (hasYes) yesButton(full);
+            if (hasNo) noButton(full);
+        } else {
+            ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, full - total));
+            if (hasNo) {
+                noButton(wNo);
+                if (hasYes || hasAlt) ImGui::SameLine(0.0f, gap);
+            }
+            if (hasAlt) {
+                altButton(wAlt);
+                if (hasYes) ImGui::SameLine(0.0f, gap);
+            }
+            if (hasYes) yesButton(wYes);
         }
         if (!hasYes && !hasNo) ImGui::Dummy(ImVec2(1.0f, 1.0f));
         cancelFocusNext();
@@ -2351,6 +2389,10 @@ void Screens::drawDialog() {
     if (result == Result::None) return;
     std::unique_ptr<Dialog> done = std::move(dialog_);
     if (result == Result::Dismissed) return;
+    if (result == Result::Alt) {
+        if (done->onAlt) done->onAlt();
+        return;
+    }
     if (result != Result::Yes) {
         if (done->onNo) done->onNo();
         return;

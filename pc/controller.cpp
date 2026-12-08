@@ -6,6 +6,7 @@
 #include <cstdlib>
 
 #include "fs_tree.hpp"
+#include "game_icon.hpp"
 #include "i18n.hpp"
 #include "pc_util.hpp"
 
@@ -19,37 +20,6 @@ namespace {
 
 namespace fs = std::filesystem;
 using model::Verdict;
-
-std::string lowerAlnum(const std::string& text) {
-    std::string out;
-    for (unsigned char c : text) {
-        if (std::isalnum(c)) out += static_cast<char>(std::tolower(c));
-    }
-    return out;
-}
-
-// "Dusklight" et "dusklight" ; "Zelda TP" et "Zelda TP (Dusklight)".
-bool namesMatch(const std::string& a, const std::string& b) {
-    const std::string x = lowerAlnum(a);
-    const std::string y = lowerAlnum(b);
-    if (x.empty() || y.empty()) return false;
-    if (x == y) return true;
-    if (x.size() >= 4 && y.find(x) != std::string::npos) return true;
-    return y.size() >= 4 && x.find(y) != std::string::npos;
-}
-
-bool endsWithNro(const std::string& name) {
-    return name.size() > 4 && lowerAlnum(name.substr(name.size() - 4)) == "nro" && name[name.size() - 4] == '.';
-}
-
-// "sdmc:/switch/Dusklight/save" -> "Dusklight"
-std::string switchFolderOf(const std::string& sdPath) {
-    const std::string prefix = "sdmc:/switch/";
-    if (sdPath.compare(0, prefix.size(), prefix) != 0) return "";
-    const std::string rest = sdPath.substr(prefix.size());
-    const size_t slash = rest.find('/');
-    return slash == std::string::npos ? rest : rest.substr(0, slash);
-}
 
 }  // namespace
 
@@ -763,54 +733,30 @@ void Controller::autoIcon(const std::string& id) {
     if (!g || !status_.switchConnected || !g->switchConfigured()) return;
     const GameConfig copy = *g;
     engine_.post(trf("Looking for the icon: {0}", copy.name), [this, copy](JobContext& ctx) {
-        std::string jpeg;
-        auto tryIcon = [&](const std::string& kind, const std::string& arg) {
+        gameicon::Finder finder;
+        finder.readIcon = [&ctx](const std::string& kind, const std::string& arg, std::string& jpeg) {
             proto::Response r;
-            std::string blob;
             std::string err;
-            if (!ctx.callBlob(proto::Op::GetIcon, {kind, arg}, r, blob, err) || !r.ok() || blob.empty()) return false;
-            jpeg = blob;
+            return ctx.callBlob(proto::Op::GetIcon, {kind, arg}, r, jpeg, err) && r.ok() && !jpeg.empty();
+        };
+        finder.listApps = [&ctx](std::vector<proto::Row>& rows) {
+            proto::Response r;
+            std::string err;
+            if (!ctx.call(proto::Op::ListApps, {}, r, err) || !r.ok()) return false;
+            rows = std::move(r.rows);
             return true;
         };
-        bool found = false;
+        finder.listDir = [&ctx](const std::string& dir, std::vector<proto::Row>& rows) {
+            proto::Response r;
+            std::string err;
+            if (!ctx.call(proto::Op::ListDir, {dir}, r, err) || !r.ok()) return false;
+            rows = std::move(r.rows);
+            return true;
+        };
+        finder.stopped = [&ctx] { return ctx.lost(); };
+        std::string jpeg;
         std::string err;
-        if (copy.loc.kind == agent::Location::Kind::Official) {
-            found = tryIcon("title", copy.loc.titleId);
-        } else {
-            // 1. Homebrew installé sur l'écran d'accueil (forwarder) avec le même nom.
-            proto::Response apps;
-            if (ctx.call(proto::Op::ListApps, {}, apps, err) && apps.ok()) {
-                for (const auto& row : apps.rows) {
-                    if (row.size() >= 2 && namesMatch(row[1], copy.name) && tryIcon("title", row[0])) {
-                        found = true;
-                        break;
-                    }
-                }
-            }
-            // 2. Fichier .nro rangé avec la save : sdmc:/switch/<jeu>/...
-            const std::string folder = switchFolderOf(copy.loc.path);
-            if (!found && !folder.empty() && !ctx.lost()) {
-                proto::Response list;
-                const std::string dir = "sdmc:/switch/" + folder;
-                if (ctx.call(proto::Op::ListDir, {dir}, list, err) && list.ok()) {
-                    std::vector<std::string> nros;
-                    for (const auto& row : list.rows) {
-                        if (row.size() >= 2 && row[1] == "f" && endsWithNro(row[0])) nros.push_back(row[0]);
-                    }
-                    std::stable_sort(nros.begin(), nros.end(), [&](const std::string& a, const std::string& b) {
-                        return namesMatch(a.substr(0, a.size() - 4), folder) &&
-                               !namesMatch(b.substr(0, b.size() - 4), folder);
-                    });
-                    for (const auto& nro : nros) {
-                        if (tryIcon("nro", dir + "/" + nro)) {
-                            found = true;
-                            break;
-                        }
-                    }
-                }
-                if (!found && !ctx.lost()) found = tryIcon("nro", "sdmc:/switch/" + folder + ".nro");
-            }
-        }
+        bool found = gameicon::findAuto(copy.loc, copy.name, finder, jpeg);
         Image image;
         if (found && !decodeImage(jpeg, kIconSize, image, err)) found = false;
         ctx.ui([this, id = copy.id, found, image] {

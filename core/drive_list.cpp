@@ -58,6 +58,8 @@ json::Value toJson(const ListGame& g) {
     v.set("from", g.from);
     v.set("backups", g.backupsKeep);
     if (!g.icon.empty()) v.set("icon", g.icon);
+    if (!g.iconSource.empty()) v.set("iconSource", g.iconSource);
+    if (g.iconSend) v.set("iconSend", true);
     return v;
 }
 
@@ -93,6 +95,9 @@ bool fromJson(const json::Value& v, ListGame& g) {
     g.backupsKeep = static_cast<int>(std::clamp<long long>(v["backups"].integer(-1), -1, 100));
     g.icon = v["icon"].str();
     if (!agent::isHex(g.icon, 8)) g.icon.clear();
+    g.iconSource = v["iconSource"].str();
+    if (!validIconSource(g.iconSource)) g.iconSource.clear();
+    g.iconSend = v["iconSend"].boolean(false);
     return true;
 }
 
@@ -223,6 +228,18 @@ bool backupsValue(const std::string& text, int& out) {
     if (n < -1 || n > 100) return false;
     out = n;
     return true;
+}
+
+bool validIconSource(const std::string& source) {
+    if (source.empty() || source == "auto-none") return true;
+    if (source.rfind("title:", 0) == 0) return agent::isHex(source.substr(6), 16);
+    if (source.rfind("nro:", 0) != 0) return false;
+    const std::string path = source.substr(4);
+    std::string err;
+    if (path.size() < 5 || agent::normalizeSdPath(path) != path || !agent::checkSdPath(path, false, err)) return false;
+    std::string ext = path.substr(path.size() - 4);
+    std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return ext == ".nro";
 }
 
 bool recordCopy(ListGame& g, const std::string& hash, const std::string& from) {

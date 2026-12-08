@@ -65,6 +65,8 @@ struct DialogSpec {
     bool danger = false;
     std::function<void()> onYes;
     std::function<void()> onNo;
+    std::string altLabel;            // troisième choix (entre "non" et "oui") ; vide : aucun
+    std::function<void()> onAlt;
 };
 
 // Page ajoutée par l'app dans la liste de gauche (journal, connexion...).
@@ -181,6 +183,8 @@ private:
         std::string highlight;
         std::string noLabel = "Annuler";
         std::function<void()> onNo;
+        std::string altLabel;
+        std::function<void()> onAlt;
         bool dismissed = false;  // fermée depuis le code
         std::string title;
         std::string text;

@@ -12,9 +12,10 @@
 //    connexion à Google), faits un par un sur un thread à part, avec des copies ;
 //  - les saves sont lues et écrites par le backend de la console, jamais par deux threads à
 //    la fois : les listes demandées par l'interface attendent leur tour sans figer l'écran ;
-//  - les images des jeux mises sur le Drive par le PC sont reçues aux vérifications qui en
-//    trouvent une nouvelle, et gardées sur la carte SD (dicon_<clé>.rgba, 128 x 128 au plus,
-//    liste dans drive_icons.txt) : affichées aussi hors ligne.
+//  - image de chaque jeu : faite ici (icône du jeu, d'un forwarder ou d'un .nro, automatique ou
+//    choisie) et mise sur le Drive avec la save, ou reçue du Drive (mise par un autre appareil) ;
+//    gardée sur la carte SD (dicon_<clé>.rgba, 128 x 128 au plus, liste dans drive_icons.txt) :
+//    affichée aussi hors ligne, et même si le Drive ne l'a plus.
 // Dans model::GameInfo, « pc » désigne cet appareil (la Switch) et « sw » Google Drive.
 
 #include <atomic>
@@ -24,6 +25,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -93,13 +95,15 @@ public:
     void check(const std::string& id) override;
     void checkAll() override;
     std::string addGame(const model::NewGame& game, std::string& err) override;
-    // key : "name" [nom], "backups" [nombre], "add" [] (jeu seulement sur le Drive : ajouté à cette Switch)
+    // key : "name" [nom], "backups" [nombre], "add" [] (jeu seulement sur le Drive : ajouté à cette Switch),
+    // "remove-drive" [] (retiré de la liste et mis dans la corbeille du Drive)
     bool updateGame(const std::string& id, const std::string& key, const std::vector<std::string>& values,
                     std::string& err) override;
     // Jeu de la Switch : retiré de la liste. Jeu seulement sur le Drive : mis dans la corbeille du Drive.
     void removeGame(const std::string& id) override;
     bool setSettings(const model::Settings& settings, std::string& err) override;
-    void setIcon(const std::string&, const std::string&, const std::string&) override {}
+    // source "auto", "title" (value : title ID), "nro" (value : chemin) : faite puis mise sur le Drive.
+    void setIcon(const std::string& id, const std::string& source, const std::string& value) override;
     const ui::IconImage* icon(const std::string& id) override;
     void listSd(const std::string& path, ui::RowsCallback cb) override;
     void listProfiles(ui::RowsCallback cb) override;
@@ -116,6 +120,8 @@ private:
         std::string reference;
         int keep = 0;
         cloud::GameMeta meta;
+        std::string iconSource;  // voir cloud::ListGame
+        bool iconSend = false;
     };
     struct Job {
         enum class Kind { SignIn, SignOut, Check, Sync, Trash };
@@ -128,6 +134,7 @@ private:
         unsigned gen = 0;    // SignIn : numéro de la tentative
         std::string token;   // SignOut : autorisation précise à annuler ("" : celle du compte)
         std::map<std::string, uint32_t> iconHave;  // Check, Sync : clé -> version de l'image gardée ici
+        std::set<std::string> iconHold;            // Check, Sync : images choisies ici, pas encore sur le Drive
     };
     struct GameState {  // par identifiant de jeu
         bool localKnown = false;
@@ -174,7 +181,8 @@ private:
     void runCheck(const Job& job);
     void runSync(const Job& job);
     void runTrash(const Job& job);
-    void syncIcons(const Job& job, const cloud::Snapshot& snap);
+    bool syncIcons(const Job& job, cloud::Snapshot& snap);  // true : image mise sur le Drive
+    bool makeIcon(const GameTask& task, std::string& png);
     bool describe(const agent::Location& loc, agent::SaveInfo& info, std::string& err);
     void syncOne(const GameTask& task, model::SyncMode mode, cloud::Snapshot& snap, Outcome& out);
     bool pushOne(const GameTask& task, cloud::Snapshot& snap, Outcome& out, std::string& err);
@@ -192,6 +200,7 @@ private:
     std::unique_ptr<cloud::Store> store_;
     std::string device_;  // nom de la console pour le travail en cours (thread du Drive)
     std::map<std::string, uint32_t> iconsFetched_;  // thread du Drive : images déjà reçues (clé -> version)
+    std::map<std::string, std::string> iconsMade_;   // thread du Drive : images faites ici, pas encore envoyées (PNG)
     std::function<void(const std::string&)> log_;
 
     // État vu par l'interface

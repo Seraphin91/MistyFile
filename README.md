@@ -133,15 +133,15 @@ Ces informations sont gardées dans `sdmc:/config/MistyFile/` : un fichier `offl
 Le mode **Google Drive** de l'écran d'accueil range vos sauvegardes dans un dossier « MistyFile » de votre Google Drive. Le PC et la Switch s'y synchronisent chacun de leur côté, sans être sur le même réseau ni allumés en même temps : par exemple, envoyez la sauvegarde depuis la Switch, puis recevez-la sur le PC plus tard.
 
 1. **Compte Google → Se connecter à Google.** MistyFile affiche un code. Sur un téléphone ou un ordinateur, ouvrez `google.com/device` (ou scannez le QR code affiché avec un téléphone), saisissez le code et autorisez MistyFile. Sur le PC, cliquez sur l'adresse pour ouvrir la page, ou utilisez les boutons **Copier**. Votre mot de passe n'entre jamais dans MistyFile. Rien d'autre à configurer.
-2. **Ajouter un jeu** à la liste de ce mode : sur la Switch, son emplacement de sauvegarde ; sur le PC, son emplacement sur la Switch et son dossier PC. Sur le PC, un jeu du mode Réseau local peut être copié en un clic.
+2. **Ajouter un jeu** sur la Switch (son emplacement de sauvegarde, et si vous voulez son forwarder pour l'image), puis synchronisez-le : sa sauvegarde et son image partent sur le Drive. Sur le PC, la page « Comment ajouter un jeu ? » le rappelle.
 3. **Synchroniser**, **Envoyer** et **Recevoir** marchent comme en réseau local, entre cet appareil et le Drive, avec les mêmes états et la même détection des conflits.
-4. Un jeu envoyé par un autre appareil apparaît « Seulement sur Google Drive » : ouvrez-le, ajoutez-le (sur le PC, choisissez son dossier PC), puis synchronisez.
+4. Un jeu envoyé par un autre appareil apparaît « Seulement sur Google Drive » (sur le PC, après **Tout actualiser**) : ouvrez-le, ajoutez-le (sur le PC, choisissez son dossier PC), puis synchronisez.
 
-**Deux listes séparées** : le mode Réseau local et le mode Google Drive ont chacun leur liste de jeux et leurs réglages de synchronisation. Ajouter, modifier ou retirer un jeu dans un mode ne change jamais l'autre. Retirer un jeu d'une liste ne supprime aucune sauvegarde.
+**Deux listes séparées** : le mode Réseau local et le mode Google Drive ont chacun leur liste de jeux et leurs réglages de synchronisation. Ajouter, modifier ou retirer un jeu dans un mode ne change jamais l'autre. Retirer un jeu d'une liste ne supprime aucune sauvegarde ; en mode Google Drive, MistyFile propose aussi **Effacer aussi de Google Drive** (pour tous vos appareils).
 
 Sur le Drive, chaque jeu a son dossier : la sauvegarde actuelle et ses anciennes versions, autant que le réglage « Copies de sécurité à garder », et son image (`icon.png`). « Supprimer de Google Drive » met le jeu dans la corbeille du Drive (récupérable pendant 30 jours).
 
-**Images des jeux** : l'image d'un jeu sur le PC (choisie dans le mode Réseau local, pour le même emplacement sur la Switch) est envoyée sur le Drive à la vérification ou à la synchronisation suivante, puis s'affiche sur la Switch et sur vos autres PC après leur vérification. Changez-la sur le PC : elle est remplacée partout de la même façon. La Switch garde les images reçues sur la carte SD (64 Ko au plus par jeu), pour les afficher hors ligne.
+**Images des jeux** : la Switch fait l'image de chaque jeu dès son ajout, comme en mode Réseau local (icône du jeu, d'un forwarder du même nom ou d'un `.nro` rangé avec la save), ou celle que vous choisissez (ligne « Icône » de la page du jeu). Elle part sur le Drive avec la sauvegarde, puis s'affiche sur vos PC après leur actualisation. Chaque appareil garde sa copie (la Switch sur la carte SD, 64 Ko au plus par jeu ; le PC dans `drive_icons`) : les images restent affichées hors ligne, même si le Drive ne les a plus. Une image choisie sur le PC (mode Réseau local, même emplacement) remplace aussi celle du Drive.
 
 Les versions publiées contiennent déjà tout ce qu'il faut. Pour compiler MistyFile vous-même avec le mode Google Drive, suivez [docs/GOOGLE_CLOUD.md](docs/GOOGLE_CLOUD.md).
 
@@ -216,8 +216,8 @@ Un autre pare-feu (celui d'un antivirus) peut aussi bloquer : autorisez-y MistyF
 ## Limites connues
 
 - Une sauvegarde de jeu officiel doit déjà exister sur la Switch, et elle ne peut pas être agrandie.
-- Mode Google Drive sur le PC : les jeux officiels se choisissent depuis la Switch, ou se copient depuis la liste du mode Réseau local (le PC ne voit pas les jeux installés sur la Switch).
-- Mode Google Drive : les images des jeux viennent du PC. La Switch n'envoie pas encore les siennes : un jeu qu'aucun PC n'a avec une image reste sans image.
+- Mode Google Drive : les jeux s'ajoutent sur la Switch (le PC ne voit pas ses jeux installés ni sa carte SD).
+- Images faites par la Switch : les icônes JPEG « progressives » (rares sur la console) ne sont pas lues ; le jeu garde alors le logo de MistyFile.
 
 ---
 

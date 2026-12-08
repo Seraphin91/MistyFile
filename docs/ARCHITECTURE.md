@@ -56,10 +56,12 @@ MistyFile/                                   étiquette mf=root
 - **Propriétés d'une save** : empreinte SHA-256 de son contenu (le même calcul que `hashDir`, sur les fichiers décompressés), nombre de fichiers, taille, date, origine et nom de l'appareil. **Une seule requête de liste** donne l'état de tous les jeux.
 - Deux dossiers pour le même jeu (créés en même temps par deux appareils) : le plus ancien compte. Deux saves actuelles : la plus récente compte, l'autre devient une ancienne version.
 
-### Images des jeux (0.7.0)
+### Images des jeux (0.7.0, 0.8.0)
 - **Une image par jeu** : `icon.png` dans le dossier du jeu, propriété `hash` = SHA-256 du fichier. La version affichée est faite des 8 premiers chiffres de l'empreinte (jamais 0). Une image changée remplace le contenu du même fichier (même identifiant) : jamais deux images, et si deux appareils en créent en même temps, la plus récente compte.
-- **Elles viennent du PC** : l'image d'un jeu du mode local au même emplacement (même clé). Après une vérification ou une synchro, le PC l'envoie si le jeu a une save sur le Drive et si elle a changé depuis son dernier envoi (version notée dans `drive_games.json`, champ `icon`), ou si le Drive n'en a pas. Le PC affiche d'abord son image locale, sinon celle reçue du Drive (`%APPDATA%\MistyFile\drive_icons\<clé>-<version>.png`).
-- **La Switch les reçoit** : après une vérification ou une synchro, chaque image nouvelle ou changée est téléchargée, décodée, réduite à 128 x 128 et gardée sur la carte SD (`dicon_<clé>.rgba`, liste dans `drive_icons.txt`), lue au premier affichage seulement. Elle n'envoie pas d'image elle-même (il faudrait décoder le JPEG des jeux sur la console).
+- **La Switch les fait** (0.8.0) : pour chaque jeu de sa liste, quand il n'y a d'image ni ici ni sur le Drive, ou quand l'utilisateur en choisit une (`iconSource` / `iconSend` dans `drive_games.json`). Recherche commune avec le mode local (`core/game_icon`) : jeu officiel, forwarder du même nom, `.nro` rangé avec la save, ou la source choisie (`title:<id>`, `nro:<chemin>`) ; rien trouvé : `auto-none`, plus cherché. JPEG décodé par `core/jpeg`, réduit à 256 x 256, mis en PNG. Gardée tout de suite sur la carte SD (128 x 128), puis envoyée dès que la save est sur le Drive (le PNG attend en mémoire, sinon il est refait : même résultat, même empreinte). Une image choisie remplace celle du Drive ; sinon celle du Drive (autre appareil) est reçue.
+- **Le PC les reçoit et les garde** (`%APPDATA%\MistyFile\drive_icons\<clé>-<version>.png`) et les affiche en premier, même si le Drive ne les a plus. L'image d'un jeu du mode local au même emplacement (même clé) n'est envoyée que si le Drive n'en a pas, ou si elle a changé sur le PC depuis la dernière fois (version notée dans `drive_games.json`, champ `icon` ; jamais envoyée d'ici alors que le Drive en a une : celle du Drive est gardée). Après un envoi, le PC garde aussi ce PNG comme image du Drive.
+- **La Switch reçoit** les images nouvelles ou changées (sauf celles choisies ici et pas encore envoyées) : décodées, réduites à 128 x 128 et gardées sur la carte SD (`dicon_<clé>.rgba`, liste dans `drive_icons.txt`), lues au premier affichage seulement. Toutes les écritures sur la carte SD se font sur le fil de l'interface.
+- **JPEG fait maison** (`core/jpeg`, 0.8.0) : « baseline » seulement (le format des icônes de la console), 8 bits, gris ou YCbCr, sous-échantillonnages 1 à 4, tables 8 ou 16 bits, intervalles de reprise. Chaque marqueur et chaque code de Huffman est vérifié ; progressif, arithmétique et sans perte sont refusés. Testé face au décodeur de Windows (écart moyen d'environ 1 sur 255) et avec des fichiers abîmés au hasard.
 - **PNG fait maison** (`core/png`, compression miniz) : le décodeur ne lit que ce que MistyFile écrit (RGB ou RGBA 8 bits, sans entrelacement), vérifie chaque taille et chaque filtre, refuse plus de 1024 x 1024. Le fichier est limité à 1 Mo et son empreinte vérifiée avant le décodage.
 - Les images passent après les statuts (qui s'affichent sans les attendre). Un échec est sans gravité : l'image est redemandée à la vérification suivante. Les images d'un jeu qui n'est plus nulle part sont effacées après une vérification, toutes celles du compte à la déconnexion.
 
@@ -115,7 +117,7 @@ Résultat : à jour, plus récente ici (à envoyer), plus récente sur le Drive 
 - `pc/http_win` : HTTPS par WinHTTP. `pc/cloud_model` : le « modèle Drive » du PC, qui branche le mode Drive sur les mêmes écrans que le mode local.
 - `remote/drive_model` : le « modèle Drive » de la Switch (compilé aussi sur PC pour les tests). `switch/source/https_nx` : TLS par le service SSL de la console.
 - `ui/` : les écrans communs, avec leurs textes propres au mode Drive (PC et Switch). `ui/google_page` : la page « Compte Google », avec le QR code de l'adresse de Google.
-- `core/qr` : QR code (mode octets, correction M, versions 1 à 10), vérifié par un lecteur indépendant dans les tests. `core/png` : images PNG des jeux échangées par le Drive.
+- `core/qr` : QR code (mode octets, correction M, versions 1 à 10), vérifié par un lecteur indépendant dans les tests. `core/png` : images PNG des jeux échangées par le Drive. `core/jpeg` : icônes JPEG de la console. `core/game_icon` : recherche de l'image d'un jeu (mode local par le réseau, mode Drive sur la Switch).
 - `pc/gui/firewall_win` : pare-feu Windows (détection, autorisation).
 - `pc/fake_google.hpp` : faux Google (connexion, Drive v3, pannes programmées) pour les tests, sans Internet. Les tests (`mistyfile-selftest`, `mistyfile-uitest`) font tourner le mode Drive du PC et de la Switch contre ce faux Google, avec des listes séparées.
 
@@ -124,4 +126,5 @@ Résultat : à jour, plus récente ici (à envoyer), plus récente sur le Drive 
 2. Mode Drive sur le PC. **Fait (0.6.0).**
 3. Mode Drive sur la Switch, une liste de jeux par mode, identifiant Google intégré, pare-feu Windows. **Fait (0.6.1).**
 4. QR code sur la page de connexion (PC et Switch), images des jeux partagées par le Drive. **Fait (0.7.0).**
-5. Finitions : images envoyées par la Switch, messages sans connexion, historique consultable depuis l'app.
+5. Images faites par la Switch en mode Drive, retrait avec effacement du Drive, jeux ajoutés sur la Switch. **Fait (0.8.0).**
+6. Finitions : messages sans connexion, historique consultable depuis l'app.
