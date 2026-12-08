@@ -140,8 +140,15 @@ std::vector<std::string> localIPv4Addresses() {
         if (std::find(out.begin(), out.end(), ip) == out.end()) out.push_back(ip);
     };
 #ifdef _WIN32
-    // Cartes réseau en service qui ont une passerelle (Wi-Fi, Ethernet) : les cartes
-    // virtuelles (Hyper-V, WSL, VirtualBox...) n'en ont pas et ne mènent pas à la Switch.
+    // Seulement les vraies cartes Wi-Fi et Ethernet en service, avec une passerelle (la box) :
+    // celles qui mènent à la Switch. Les cartes virtuelles (Hyper-V, WSL, VirtualBox...) et
+    // celles des VPN (Mullvad, WireGuard, OpenVPN...) ne sont pas du matériel : écartées.
+    const auto hardware = [](const IP_ADAPTER_ADDRESSES* a) {
+        if (a->IfType != IF_TYPE_ETHERNET_CSMACD && a->IfType != IF_TYPE_IEEE80211) return false;
+        MIB_IF_ROW2 row{};
+        row.InterfaceLuid = a->Luid;
+        return GetIfEntry2(&row) == NO_ERROR && row.InterfaceAndOperStatusFlags.HardwareInterface;
+    };
     ULONG size = 32 * 1024;
     std::vector<unsigned char> buf;
     ULONG rc = ERROR_BUFFER_OVERFLOW;
@@ -154,10 +161,7 @@ std::vector<std::string> localIPv4Addresses() {
     }
     if (rc == NO_ERROR) {
         for (auto* a = reinterpret_cast<IP_ADAPTER_ADDRESSES*>(buf.data()); a != nullptr; a = a->Next) {
-            if (a->OperStatus != IfOperStatusUp || a->IfType == IF_TYPE_SOFTWARE_LOOPBACK ||
-                a->IfType == IF_TYPE_TUNNEL || a->FirstGatewayAddress == nullptr) {
-                continue;
-            }
+            if (a->OperStatus != IfOperStatusUp || a->FirstGatewayAddress == nullptr || !hardware(a)) continue;
             for (auto* u = a->FirstUnicastAddress; u != nullptr; u = u->Next) {
                 const auto* sin = reinterpret_cast<const sockaddr_in*>(u->Address.lpSockaddr);
                 char text[64] = {};
@@ -167,7 +171,7 @@ std::vector<std::string> localIPv4Addresses() {
             }
         }
     }
-    if (!out.empty()) return out;
+    if (rc == NO_ERROR) return out;  // aucune carte Wi-Fi ou Ethernet connectée : rien à montrer
 #endif
     addrinfo hints{};
     hints.ai_family = AF_INET;
@@ -177,7 +181,8 @@ std::vector<std::string> localIPv4Addresses() {
     for (addrinfo* p = result; p != nullptr; p = p->ai_next) {
         char buf[64] = {};
         const auto* sin = reinterpret_cast<const sockaddr_in*>(p->ai_addr);
-        if (inet_ntop(AF_INET, &sin->sin_addr, buf, sizeof(buf))) {
+        if (inet_ntop(AF_INET, &sin->sin_addr, buf, sizeof(buf)) && net::isLocalAddress(buf) &&
+            std::string(buf).rfind("127.", 0) != 0) {
             add(buf);
         }
     }

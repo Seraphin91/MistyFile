@@ -319,7 +319,7 @@ void runPc(const fs::path& work) {
     {
         // Accueil (choix du mode). Le mode Google Drive du PC : voir runPcDrive.
         ui::Home home(platform);
-        home.setVersion("0.8.0");
+        home.setVersion("0.8.1");
         home.focus(ui::AppMode::Local);
         ui::AppMode chosen = ui::AppMode::Cloud;
         bool picked = false;
@@ -333,7 +333,7 @@ void runPc(const fs::path& work) {
     }
     {
         ui::Screens screens(controller, platform);
-        screens.setVersion("0.8.0");
+        screens.setVersion("0.8.1");
         bool wentHome = false;
         screens.setHomeHandler([&wentHome] { wentHome = true; });
         auto frames = [&](int n) {
@@ -402,7 +402,7 @@ void runPc(const fs::path& work) {
         writeFile(ao.dataDir / "config.ini", "[app]\npc_name=Mon PC\n");
         check(alone.start(ao, err), "PC seul " + err);
         ui::Screens screens(alone, platform);
-        screens.setVersion("0.8.0");
+        screens.setVersion("0.8.1");
         ui::FirewallNotice notice = ui::FirewallNotice::Blocked;
         ui::FirewallAction action = ui::FirewallAction::None;
         screens.setOfflineHelp([&] {
@@ -597,7 +597,7 @@ void runPcDrive(const fs::path& work) {
     std::vector<std::string> copied;  // presse-papiers simulé (le vrai reste intact)
     ui::Screens screens(me.cloud, platform);
     screens.setCloud(true);
-    screens.setVersion("0.8.0");
+    screens.setVersion("0.8.1");
     screens.setExtras({{"google", N_("Google account"), ui::Glyph::Cloud,
                         [&] {
                             ui::drawGooglePage(
@@ -934,7 +934,7 @@ void runSwitch(const fs::path& work) {
     SimHost host(backend, canvas);
     remote::SwitchAppOptions so;
     so.ports = ports;
-    so.version = "0.8.0";
+    so.version = "0.8.1";
 
     // 1er lancement : aucun PC associé. L'app demande l'adresse IP du PC, le PC affiche un
     // code, on le tape sur la Switch (une faute de frappe d'abord), et c'est connecté.
@@ -1793,7 +1793,7 @@ void runSwitchDrive(const fs::path& work) {
     host.files["settings.txt"] = "mode=cloud\n";
     remote::SwitchAppOptions so;
     so.ports = proto::Ports::fromBase(47950);
-    so.version = "0.8.0";
+    so.version = "0.8.1";
     so.autoConnect = false;
     so.http = google;
     so.googleClient = pc::testing::kTestClient;

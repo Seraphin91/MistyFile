@@ -2,6 +2,14 @@
 
 Les numéros suivent le [versionnage sémantique](https://semver.org/lang/fr/). Le PC et la Switch doivent toujours avoir la même version.
 
+## [0.8.1] - 2026-12-08
+
+### Corrections
+- Mode Réseau local, PC : « Adresse IP du PC » ne montre plus que l'adresse locale (vraie carte Wi-Fi ou Ethernet). Les adresses des VPN (Mullvad, WireGuard, OpenVPN…) et des cartes virtuelles n'apparaissent plus : la Switch ne peut pas joindre le PC par elles.
+
+### Documentation
+- README : un VPN sur le PC (par exemple Mullvad) peut bloquer le réseau local ; activer son réglage « Partage du réseau local » pour le mode Réseau local.
+
 ## [0.8.0] - 2026-12-08
 
 ### Fonctionnalités

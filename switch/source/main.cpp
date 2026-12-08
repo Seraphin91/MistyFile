@@ -40,7 +40,7 @@
 
 namespace {
 
-constexpr const char* kVersion = "0.8.0";
+constexpr const char* kVersion = "0.8.1";
 constexpr int kWidth = 1280;
 constexpr int kHeight = 720;
 constexpr float kFontSize = 21.0f;

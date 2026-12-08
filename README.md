@@ -211,6 +211,8 @@ Le **Journal** (PC et Switch) détaille chaque opération.
 
 Un autre pare-feu (celui d'un antivirus) peut aussi bloquer : autorisez-y MistyFile sur le réseau local. Un Wi-Fi qui isole les appareils (réseau invité, certains réseaux publics) empêche aussi la Switch de voir le PC.
 
+Un **VPN** sur le PC (Mullvad, NordVPN, Proton VPN…) bloque souvent le réseau local : activez son réglage « Partage du réseau local » (Mullvad : Paramètres → Paramètres du VPN → Partage du réseau local), ou coupez-le le temps de la synchro. Le mode Google Drive marche avec un VPN.
+
 **Et le mode Google Drive ?** Il n'ouvre aucun port : le PC et la Switch se connectent eux-mêmes à Google en HTTPS, comme un navigateur. Il marche donc sur n'importe quel réseau, même là où le mode Réseau local est bloqué.
 
 ## Limites connues
