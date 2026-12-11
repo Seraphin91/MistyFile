@@ -33,6 +33,7 @@
 #include "imgui.h"
 #include "net.hpp"
 #include "nx_fs.hpp"
+#include "nx_sound.hpp"
 #include "nx_titles.hpp"
 #include "soft_render.hpp"
 #include "switch_app.hpp"
@@ -40,7 +41,7 @@
 
 namespace {
 
-constexpr const char* kVersion = "0.9.0";
+constexpr const char* kVersion = "1.0.0";
 constexpr int kWidth = 1280;
 constexpr int kHeight = 720;
 constexpr float kFontSize = 21.0f;
@@ -542,6 +543,13 @@ void run() {
     } cleanup{screen};
 
     if (!servicesOk) return showFatal(screen, input, services.error);
+
+    // Sons de l'interface : sans service audio, l'app marche en silence.
+    nx::SoundPlayer sound;
+    if (sound.init()) sb::ui::setSoundPlayer([&sound](sb::ui::Sound s) { sound.play(s); });
+    struct SoundOff {
+        ~SoundOff() { sb::ui::setSoundPlayer(nullptr); }  // avant la fin du lecteur
+    } soundOff;
 
     migrateOldFolder();
     nx::mkdirs(nx::kBackupDir);

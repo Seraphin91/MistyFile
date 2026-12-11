@@ -1165,7 +1165,7 @@ void CloudModel::runSignIn(unsigned gen) {
         account_.state = AccountState::SignedIn;
         account_.email = email;
         if (!saved) account_.error = trf("Signed in, but the account could not be saved: {0}", saveErr);
-        controller_.addLog(email.empty() ? std::string(tr("Signed in to Google.")) : trf("Signed in to Google: {0}", email));
+        controller_.addLog(tr("Signed in to Google."));  // sans l'adresse : le journal finit parfois en capture d'écran
         dirty_ = true;
         checkAll();
     });

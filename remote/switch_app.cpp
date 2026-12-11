@@ -8,6 +8,7 @@
 
 #include "google_page.hpp"
 #include "i18n.hpp"
+#include "sound.hpp"
 #include "widgets.hpp"
 
 namespace sb::remote {
@@ -758,7 +759,9 @@ void SwitchApp::loadSwitchSettings() {
         else if (key == "lang") lang_ = i18n::normalize(value);
         else if (key == "lang_pending") langPending_ = value == "1";
         else if (key == "mode") homeMode_ = value == "cloud" ? "cloud" : "local";
+        else if (key == "sounds") sounds_ = value != "0";
     }
+    ui::setSoundsEnabled(sounds_);
     host_.setBackupsToKeep(switchBackups_);
     screens_->setLocalBackups(switchBackups_);
     driveScreens_->setLocalBackups(switchBackups_);
@@ -767,8 +770,16 @@ void SwitchApp::loadSwitchSettings() {
 
 void SwitchApp::saveSwitchSettings() {
     const std::string text = "backups_keep=" + std::to_string(switchBackups_) + "\nlang=" + lang_ +
-                             "\nlang_pending=" + (langPending_ ? "1" : "0") + "\nmode=" + homeMode_ + "\n";
+                             "\nlang_pending=" + (langPending_ ? "1" : "0") + "\nmode=" + homeMode_ +
+                             "\nsounds=" + (sounds_ ? "1" : "0") + "\n";
     if (!host_.saveText(kSettingsFile, text)) log(tr("Setting not saved to the SD card"));
+}
+
+void SwitchApp::setSounds(bool on) {
+    sounds_ = on;
+    ui::setSoundsEnabled(on);
+    if (on) ui::playSound(ui::Sound::Select);  // A a été appuyé sons coupés : on l'entend maintenant
+    saveSwitchSettings();
 }
 
 void SwitchApp::setSwitchBackups(int n) {
@@ -886,6 +897,7 @@ void SwitchApp::drawSwitchSettings(ui::Screens& screens) {
                              [this](int i) { setSwitchBackups(kValues[i]); });
     }
     if (screens.isCloud()) screens.driveBackupsRow();
+    if (listRow("##sounds", tr("Interface sounds"), sounds_ ? tr("Enabled") : tr("Disabled"), col::kValue)) setSounds(!sounds_);
 }
 
 void SwitchApp::drawLogPage() {

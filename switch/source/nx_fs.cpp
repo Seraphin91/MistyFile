@@ -1,6 +1,7 @@
 #include "nx_fs.hpp"
 
 #include <dirent.h>
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -115,23 +116,32 @@ bool PosixTreeReader::walk(const std::string& rel, std::vector<sb::Entry>& out, 
     return true;
 }
 
+// Lecture directe, sans stdio : le tampon de stdio fait 1 Ko sur la Switch (BUFSIZ de devkitA64),
+// soit un appel au service FS par Ko lu. Ici, un appel par morceau demandé (64 Ko).
 bool PosixTreeReader::openFile(const std::string& path) {
     closeFile();
-    file_ = std::fopen(join(root_, path).c_str(), "rb");
-    return file_ != nullptr;
+    fd_ = ::open(join(root_, path).c_str(), O_RDONLY);
+    return fd_ >= 0;
 }
 
 long long PosixTreeReader::read(void* buf, size_t len) {
-    if (!file_) return -1;
-    const size_t n = std::fread(buf, 1, len, file_);
-    if (n == 0 && std::ferror(file_)) return -1;
-    return static_cast<long long>(n);
+    if (fd_ < 0) return -1;
+    auto* p = static_cast<char*>(buf);
+    size_t got = 0;
+    while (got < len) {
+        const ssize_t n = ::read(fd_, p + got, len - got);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) return got > 0 ? static_cast<long long>(got) : -1;
+        if (n == 0) break;  // fin du fichier
+        got += static_cast<size_t>(n);
+    }
+    return static_cast<long long>(got);
 }
 
 void PosixTreeReader::closeFile() {
-    if (file_) {
-        std::fclose(file_);
-        file_ = nullptr;
+    if (fd_ >= 0) {
+        ::close(fd_);
+        fd_ = -1;
     }
 }
 
@@ -141,6 +151,15 @@ PosixTreeWriter::~PosixTreeWriter() {
     if (file_) std::fclose(file_);
 }
 
+namespace {
+// Tampon d'écriture de 64 Ko au lieu de 1 Ko : moins d'écritures, plus grosses (surtout dans une save).
+FILE* openForWrite(const std::string& path, const char* mode) {
+    FILE* f = std::fopen(path.c_str(), mode);
+    if (f) std::setvbuf(f, nullptr, _IOFBF, 64 * 1024);
+    return f;
+}
+}  // namespace
+
 bool PosixTreeWriter::makeDir(const std::string& path) {
     const std::string full = join(root_, path);
     return mkdir(full.c_str(), 0777) == 0 || errno == EEXIST;
@@ -149,7 +168,7 @@ bool PosixTreeWriter::makeDir(const std::string& path) {
 bool PosixTreeWriter::beginFile(const std::string& path, uint64_t /*size*/) {
     if (file_) std::fclose(file_);
     current_ = join(root_, path);
-    file_ = std::fopen(current_.c_str(), "wb");
+    file_ = openForWrite(current_, "wb");
     return file_ != nullptr;
 }
 
@@ -190,7 +209,7 @@ bool SaveTreeWriter::write(const void* buf, size_t len) {
             const bool closed = std::fclose(file_) == 0;
             file_ = nullptr;
             if (!closed || !commit()) return false;
-            file_ = std::fopen(current_.c_str(), "ab");
+            file_ = openForWrite(current_, "ab");
             if (!file_) return false;
         }
         const size_t n = static_cast<size_t>(std::min<uint64_t>(len, budget_ - sinceCommit_));

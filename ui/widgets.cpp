@@ -6,6 +6,7 @@
 #include <cstdint>
 
 #include "imgui_internal.h"
+#include "sound.hpp"
 
 namespace sb::ui {
 namespace {
@@ -192,6 +193,7 @@ void beginFrame() {
     const int frame = ImGui::GetFrameCount();
     if (g_focusFrom >= 0 && (frame > g_focusFrom + 3 || frame < g_focusFrom)) g_focusFrom = -1;
     if (g_focusId != 0 && (frame > g_focusIdFrame + 3 || frame < g_focusIdFrame)) g_focusId = 0;
+    cursorSounds();
 }
 
 Buttons& buttons() { return g_buttons; }
@@ -299,10 +301,12 @@ ItemResult item(const char* id, float width, float height, bool enabled) {
         if (r.focused) g_focusZone = g_zone;
     }
     if (!navigable) ImGui::EndDisabled();
+    const bool tapped = r.pressed && !g_dragScroll;
     if (g_dragScroll || !enabled) {
         r.pressed = false;
         r.hovered = false;
     }
+    if (tapped) playSound(enabled ? Sound::Select : Sound::Bump);  // grisé (Switch) : A n'y fait rien
     return r;
 }
 

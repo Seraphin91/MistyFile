@@ -1079,7 +1079,7 @@ void DriveModel::runSignIn(unsigned gen) {
                                  sealed.empty() ? std::string(tr("this console's key is unavailable"))
                                                 : std::string(tr("SD card not writable")));
         }
-        addLog(email.empty() ? std::string(tr("Signed in to Google.")) : trf("Signed in to Google: {0}", email));
+        addLog(tr("Signed in to Google."));  // sans l'adresse : le journal finit parfois en capture d'écran
         dirty_ = true;
         checkAll();
     });
@@ -1104,23 +1104,27 @@ void DriveModel::runCheck(const Job& job) {
     const bool ok = store_->scan(*snap, err);
     if (ok) store_->tidy(*snap);  // dossiers d'avant la 0.7 rangés dans MistyFile/switch
     if (drive_->cancelled()) err.clear();
-    std::vector<std::pair<std::string, Outcome>> locals;
+    // L'état du Drive tout de suite, puis chaque jeu dès que sa save est lue : la liste se remplit
+    // au fur et à mesure au lieu d'attendre la plus grosse save.
+    post([this, ok, snap = std::shared_ptr<const cloud::Snapshot>(snap), err] { applyScan(ok, snap, err); });
+    size_t done = 0;
     for (const auto& t : job.games) {
         if (drive_->cancelled() || stopping_) break;
+        progress(trf("Checking: {0}", t.name), done, job.games.size());
         Outcome o;
         o.localKnown = describe(t.loc, o.local, o.localError);
-        locals.emplace_back(t.id, std::move(o));
-    }
-    post([this, ok, snap = std::shared_ptr<const cloud::Snapshot>(snap), err, games = job.games,
-          locals = std::move(locals)] {
-        applyScan(ok, snap, err);
-        for (const auto& [id, o] : locals) {
+        post([this, id = t.id, o = std::move(o)] {
             GameState& st = states_[id];
             st.localKnown = o.localKnown;
             st.local = o.local;
             st.localError = o.localError;
-        }
-        for (const auto& t : games) finishGame(t.id, true, "");
+            finishGame(id, true, "");
+            refreshReferences();
+        });
+        ++done;
+    }
+    post([this, ok, games = job.games, done] {
+        for (size_t i = done; i < games.size(); ++i) finishGame(games[i].id, true, "");  // arrêt en cours de route
         refreshReferences();
         if (ok) pruneIcons();
     });

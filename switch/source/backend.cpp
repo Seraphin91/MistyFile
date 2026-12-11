@@ -336,6 +336,7 @@ bool SwitchBackend::readIcon(const std::string& kind, const std::string& arg, st
         err = sb::trf("File not found: {0}", arg);
         return false;
     }
+    std::setvbuf(f, nullptr, _IONBF, 0);  // chaque lecture d'un seul appel (stdio lit par 1 Ko sinon)
     std::fseek(f, 0, SEEK_END);
     const long size = std::ftell(f);
     auto readAt = [f](uint64_t offset, size_t n, void* out) {

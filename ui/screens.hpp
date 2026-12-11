@@ -254,6 +254,7 @@ private:
     void showError(const std::string& text);
     void pageEdgeNav();  // flèches au bord de la page : défilement, ou retour
     void smoothScroll(ImGuiWindow* w);  // avant le Begin de la page : y va en douceur
+    void copySounds();   // son « terminé » ou « erreur » quand une copie finit
     void resetDraft();
     void chooseForwarder();  // homebrew : forwarder installé, pour son image
 
@@ -291,6 +292,9 @@ private:
     std::string scrollPage_;       // page suivie (rubrique et profondeur)
     float scrollGoal_ = -1.0f;     // position visée (-1 : aucune)
     float scrollSpeed_ = 0.0f;     // élan après un glissé du doigt (pixels par seconde)
+    // Sons de fin de copie : dernier message vu sous chaque jeu, et image où on l'a regardé.
+    std::map<std::string, std::string> heardMessages_;
+    int heardFrame_ = -100;
     ImTextureID logoSmall_ = ImTextureID_Invalid, logoLarge_ = ImTextureID_Invalid;  // logo de l'app
     int sidebarAskFrame_ = -100;   // image où l'on a nous-mêmes mis le curseur à gauche (B, gauche)
     std::function<void()> settingsExtra_;

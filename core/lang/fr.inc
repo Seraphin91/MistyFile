@@ -349,6 +349,9 @@
 {"Setting not saved to the SD card", "Réglage non enregistré sur la carte SD"},
 {"This Switch", "Cette Switch"},
 {"Backups to keep (Switch)", "Copies de sécurité à garder (Switch)"},
+{"Interface sounds", "Sons de l'interface"},
+{"Enabled", "Activés"},
+{"Disabled", "Désactivés"},
 
 // ---------------------------------------------------------------- Switch : sauvegardes
 {"Unable to commit the save data", "Impossible de valider la sauvegarde"},
@@ -690,7 +693,6 @@
 
 // ---------------------------------------------------------------- PC : mode Google Drive
 {"Signed in to Google.", "Connecté à Google."},
-{"Signed in to Google: {0}", "Connecté à Google : {0}"},
 {"Signed in, but the account could not be saved: {0}", "Connecté, mais le compte n'a pas pu être enregistré : {0}"},
 {"Signed out of Google.", "Déconnecté de Google."},
 {"Unknown game", "Jeu inconnu"},

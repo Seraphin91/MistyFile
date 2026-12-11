@@ -2,6 +2,30 @@
 
 Les numéros suivent le [versionnage sémantique](https://semver.org/lang/fr/). Le PC et la Switch doivent toujours avoir la même version.
 
+## [1.0.0] - 2026-12-11
+
+Première version stable. Elle reprend tout ce qui précède, plus ce qui suit (la 0.10.0 n'a pas été publiée à part).
+
+### Fonctionnalités
+- **Petits sons de l'interface sur la Switch**, des clics doux dans l'esprit des menus de la console :
+  - petit clic net quand le curseur bouge ;
+  - clic feutré pour **A** (ouvrir, valider), plus sourd pour **B** (retour, annuler) ;
+  - petit coup sur du bois quand rien ne bouge : bord d'une liste ou d'une page, **A** sur un élément grisé ;
+  - deux notes claires qui montent quand une copie est terminée, deux coups sourds quand elle a échoué.
+- Les sons sont originaux, calculés par l'app au lancement (aucun fichier son ajouté), et suivent le volume de la console.
+- Nouveau réglage **Paramètres → Cette Switch → Sons de l'interface** (activés par défaut), gardé sur la carte SD.
+
+### Améliorations
+- **Actualisation plus rapide sur la Switch**, dans les deux modes : les sauvegardes sont lues par morceaux de 64 Ko au lieu de 1 Ko, soit jusqu'à 64 fois moins d'appels au système de fichiers de la console. Les sauvegardes reçues sont aussi écrites par plus gros morceaux.
+- Mode Google Drive, Switch : pendant **Actualiser**, chaque jeu affiche son état dès qu'il est vérifié, au lieu d'attendre le dernier. La barre du bas indique le jeu en cours.
+
+### Confidentialité
+- Le journal n'affiche plus l'adresse du compte Google après la connexion : une capture d'écran du journal (pour signaler un problème, par exemple) ne la montre plus. Elle reste visible sur la page **Compte Google**.
+
+### Changements
+- L'app PC ne fait pas de son.
+- Le protocole ne change pas : une Switch en 1.0.0 marche avec un PC en 0.9.0. Mettez quand même la même version des deux côtés.
+
 ## [0.9.0] - 2026-12-08
 
 ### Fonctionnalités

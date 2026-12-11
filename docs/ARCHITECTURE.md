@@ -129,4 +129,6 @@ Résultat : à jour, plus récente ici (à envoyer), plus récente sur le Drive 
 4. QR code sur la page de connexion (PC et Switch), images des jeux partagées par le Drive. **Fait (0.7.0).**
 5. Images faites par la Switch en mode Drive, retrait avec effacement du Drive, jeux ajoutés sur la Switch. **Fait (0.8.0).**
 6. Copies de sécurité du mode Drive en deux réglages : celles de l'appareil, et celles du Drive, partagées par tous les appareils. **Fait (0.9.0).**
-7. Finitions : messages sans connexion, historique consultable depuis l'app.
+7. Petits sons de l'interface sur la Switch (`ui/sound` : sons calculés et détection des actions, `switch/source/nx_sound` : moteur audio audren), réglage « Sons de l'interface ». **Fait (0.10.0).**
+8. Version 1.0.0 : relecture de la sécurité et de ce qui est publié, lecture des saves plus rapide sur la Switch (sans le tampon de 1 Ko de stdio), liste du Drive remplie jeu par jeu. **Fait (1.0.0).**
+9. Plus tard : messages sans connexion, historique consultable depuis l'app.

@@ -41,6 +41,7 @@ Il y a deux apps, une sur le PC et une sur la Switch. Elles ne tournent que lors
 - **Google Drive (PC et Switch)** : synchronisez vos sauvegardes avec votre Google Drive, avec leurs anciennes versions, depuis le PC comme depuis la Switch, sans être sur le même réseau. Rien à configurer : connexion par code, sans mot de passe dans MistyFile. MistyFile ne voit que les fichiers qu'il a créés.
 - **Icônes des jeux** : l'icône du jeu ou du `.nro`, ou une image de votre choix, identique sur le PC et la Switch, aussi en mode Google Drive.
 - **Anglais et français**, réglage commun aux deux apps.
+- **Petits sons sur la Switch** : clics doux pour le curseur, A, B et le bord des listes, deux notes pour une copie terminée ou ratée. Originaux, calculés par l'app (aucun fichier son), au volume de la console ; à couper dans **Paramètres → Sons de l'interface**.
 
 ## Prérequis
 
@@ -121,6 +122,8 @@ La colonne **Version la plus récente** indique où se trouve la sauvegarde la p
 | **+** | Quitter (l'app demande confirmation si une copie est en cours) |
 
 L'écran tactile fonctionne aussi : faites glisser une page du doigt, elle continue sur son élan quand vous la lâchez.
+
+De petits sons accompagnent la navigation : un petit clic quand le curseur bouge, un clic feutré pour **A** et plus sourd pour **B**, un petit coup sur du bois quand rien ne bouge (bord de liste, élément grisé), deux notes claires quand une copie est terminée et deux coups sourds si elle a échoué. Ils suivent le volume de la console. Pour les couper : **Paramètres → Cette Switch → Sons de l'interface**.
 
 ### Mode hors ligne (Switch)
 
@@ -246,7 +249,7 @@ git clone https://github.com/Seraphin91/MistyFile.git
 | `core/` | Code commun PC et Switch : protocole, chiffrement, SHA-256, règles de sécurité, Google Drive (connexion, fichiers, zip), images PNG, QR code, traductions (`core/lang/`) |
 | `ui/`, `remote/` | Écrans communs (Dear ImGui) et logique de l'app Switch, dont son mode Google Drive |
 | `pc/` | App PC (`pc/gui/`, dont le pare-feu Windows), mode Google Drive, HTTPS (WinHTTP), fausse Switch, faux Google, tests automatiques |
-| `switch/` | Partie propre à la console : écran, manette, accès aux sauvegardes |
+| `switch/` | Partie propre à la console : écran, manette, sons, accès aux sauvegardes |
 | `tools/` | Logo source, génération des icônes, création des paquets de release |
 | `third_party/` | [Dear ImGui](https://github.com/ocornut/imgui) et [miniz](https://github.com/richgel999/miniz) (zip) |
 | `docs/` | Cahier des charges, architecture, guide Google Cloud et captures d'écran |
@@ -309,13 +312,13 @@ Remplacez `tools/logo.png`, lancez `tools/make_icons.ps1` (il refait `switch/ico
 
 1. Mettez le même numéro de version dans `pc/gui/app.hpp` (`kAppVersion`), `pc/gui/mistyfile.rc` (4 endroits), `switch/Makefile` (`APP_VERSION`) et `switch/source/main.cpp` (`kVersion`), et complétez [CHANGELOG.md](CHANGELOG.md). Le script vérifie que tout concorde.
 2. Lancez `powershell -ExecutionPolicy Bypass -File tools\package_release.ps1`. Le script compile les deux apps à neuf, lance les tests et prépare dans `dist/` le zip Windows, le `.nro` et le fichier `SHA256SUMS.txt`. Il s'arrête si `google_client.txt` manque (la release n'aurait pas le mode Google Drive) ou si git ne l'ignore pas.
-3. Envoyez le code sur GitHub et marquez la version (ici 0.7.0) :
+3. Envoyez le code sur GitHub et marquez la version (ici 1.0.0) :
    ```bash
    git add .
-   git commit -m "Version 0.7.0"
+   git commit -m "Version 1.0.0"
    git push
-   git tag v0.7.0
-   git push origin v0.7.0
+   git tag v1.0.0
+   git push origin v1.0.0
    ```
 4. Sur GitHub, **Releases > Draft a new release** : choisissez le tag, collez le texte de `dist/<version>/notes.md`, et joignez le zip, le `.nro` et `SHA256SUMS.txt`.
 

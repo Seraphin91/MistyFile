@@ -67,7 +67,7 @@ private:
     bool walk(const std::string& rel, std::vector<sb::Entry>& out, std::string& err);
 
     std::string root_;
-    FILE* file_ = nullptr;
+    int fd_ = -1;  // lecture sans stdio : voir openFile
 };
 
 class PosixTreeWriter : public sb::TreeWriter {

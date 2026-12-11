@@ -133,6 +133,7 @@ add_library(sb_ui STATIC
     ui/png_write.cpp
     ui/screens.cpp
     ui/soft_render.cpp
+    ui/sound.cpp
     ui/widgets.cpp
     remote/drive_model.cpp
     remote/switch_app.cpp)

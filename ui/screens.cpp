@@ -10,6 +10,7 @@
 #include "agent.hpp"
 #include "i18n.hpp"
 #include "imgui_internal.h"
+#include "sound.hpp"
 #include "tree.hpp"
 
 namespace sb::ui {
@@ -608,12 +609,16 @@ void Screens::draw() {
     if (!dialog_ && queued_.empty() && back) {
         if (!stack_.empty()) {
             pop();
+            playSound(Sound::Back);
         } else if (lastFocusZone() == kZonePage) {
             focusSidebar_ = true;
+            playSound(Sound::Back);
         } else if (sw() && bPressed && homeHandler_) {
             goHome_ = true;  // Switch : B depuis la liste de gauche revient à l'accueil
+            playSound(Sound::Back);
         }
     }
+    copySounds();
 
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(vp->Pos);
@@ -727,6 +732,26 @@ void Screens::smoothScroll(ImGuiWindow* w) {
     w->ScrollTarget.y = std::clamp(y, 0.0f, w->ScrollMax.y);
     w->ScrollTargetCenterRatio.y = 0.0f;
     w->ScrollTargetEdgeSnapDist.y = 0.0f;
+}
+
+void Screens::copySounds() {
+    // Copie finie : un message vert (réussie) ou rouge (ratée) apparaît sous le jeu. Au premier
+    // regard (lancement, retour dans ce mode, sons réactivés), on note les messages sans rien jouer.
+    if (!soundsActive()) return;
+    const int frame = ImGui::GetFrameCount();
+    if (frame < heardFrame_ || frame - heardFrame_ > 2) heardMessages_.clear();
+    heardFrame_ = frame;
+    const std::vector<GameInfo>& games = model_.games();
+    bool done = false, failed = false;
+    for (const GameInfo& g : games) {
+        auto [it, added] = heardMessages_.try_emplace(g.id, g.lastMessage);
+        if (added || it->second == g.lastMessage) continue;
+        it->second = g.lastMessage;
+        if (!g.lastMessage.empty()) (g.lastOk ? done : failed) = true;
+    }
+    if (heardMessages_.size() > games.size() * 2 + 16) heardMessages_.clear();  // jeux retirés
+    if (failed) playSound(Sound::Error);
+    else if (done) playSound(Sound::Done);
 }
 
 bool Screens::pageAtTop() const { return pageWindow_ && pageWindow_->Scroll.y <= 0.5f; }
@@ -2427,7 +2452,10 @@ void Screens::drawDialog() {
         if (!hasYes && !hasNo) ImGui::Dummy(ImVec2(1.0f, 1.0f));
         cancelFocusNext();
         if (d.focusFrames > 0) --d.focusFrames;
-        if (backPressed() && (hasNo || d.kind == Dialog::Kind::Message)) result = Result::No;
+        if (backPressed() && (hasNo || d.kind == Dialog::Kind::Message)) {
+            result = Result::No;
+            playSound(Sound::Back);
+        }
         if (d.dismissed) result = Result::Dismissed;
         if (result != Result::None) {
             text = d.buffer;

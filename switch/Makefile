@@ -19,7 +19,7 @@ INCLUDES    := source ../core ../ui ../remote ../third_party/imgui ../third_part
 
 APP_TITLE   := MistyFile
 APP_AUTHOR  := MistyFile
-APP_VERSION := 0.9.0
+APP_VERSION := 1.0.0
 
 ARCH     := -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE
 CFLAGS   := -g -Wall -O2 -ffunction-sections $(ARCH) $(DEFINES)

@@ -42,6 +42,7 @@
 #include "screens.hpp"
 #include "secure.hpp"
 #include "soft_render.hpp"
+#include "sound.hpp"
 #include "switch_app.hpp"
 #include "widgets.hpp"
 
@@ -68,6 +69,31 @@ void writeFile(const fs::path& path, const std::string& content) {
 }
 
 void sleepMs(int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }
+
+// Sons de l'interface (Switch) : notés ici au lieu d'être joués.
+std::vector<ui::Sound> g_heard;
+bool heard(ui::Sound s) { return std::find(g_heard.begin(), g_heard.end(), s) != g_heard.end(); }
+std::string heardText() {
+    static const char* const kNames[] = {"tic", "select", "retour", "bump", "termine", "erreur"};
+    std::string out;
+    for (ui::Sound s : g_heard) out += std::string(out.empty() ? "" : ", ") + kNames[static_cast<int>(s)];
+    return " [" + out + "]";
+}
+
+// Sons calculés : courts, audibles sans saturer, et qui commencent et finissent à zéro.
+void checkSoundShapes() {
+    static const char* const kNames[] = {"tic", "select", "retour", "bump", "termine", "erreur"};
+    for (int i = 0; i < ui::kSoundCount; ++i) {
+        const std::vector<int16_t> pcm = ui::makeSound(static_cast<ui::Sound>(i));
+        int peak = 0;
+        for (int16_t v : pcm) peak = std::max(peak, std::abs(static_cast<int>(v)));
+        const bool shortEnough = !pcm.empty() && pcm.size() <= static_cast<size_t>(ui::kSoundRate * 61 / 100);
+        const bool edges = !pcm.empty() && std::abs(pcm.front()) < 200 && std::abs(pcm.back()) < 200;
+        check(shortEnough && peak > 3000 && peak < 29000 && edges,
+              std::string("son « ") + kNames[i] + " » : " + std::to_string(pcm.size() * 1000 / ui::kSoundRate) +
+                  " ms, pic " + std::to_string(peak));
+    }
+}
 
 // Image de jeu inventée : dégradé + disque, pour tester l'affichage des images.
 std::string fakeIconJpeg(uint8_t r0, uint8_t g0, uint8_t b0, uint8_t r1, uint8_t g1, uint8_t b1) {
@@ -319,7 +345,7 @@ void runPc(const fs::path& work) {
     {
         // Accueil (choix du mode). Le mode Google Drive du PC : voir runPcDrive.
         ui::Home home(platform);
-        home.setVersion("0.9.0");
+        home.setVersion("1.0.0");
         home.focus(ui::AppMode::Local);
         ui::AppMode chosen = ui::AppMode::Cloud;
         bool picked = false;
@@ -333,7 +359,7 @@ void runPc(const fs::path& work) {
     }
     {
         ui::Screens screens(controller, platform);
-        screens.setVersion("0.9.0");
+        screens.setVersion("1.0.0");
         bool wentHome = false;
         screens.setHomeHandler([&wentHome] { wentHome = true; });
         auto frames = [&](int n) {
@@ -402,7 +428,7 @@ void runPc(const fs::path& work) {
         writeFile(ao.dataDir / "config.ini", "[app]\npc_name=Mon PC\n");
         check(alone.start(ao, err), "PC seul " + err);
         ui::Screens screens(alone, platform);
-        screens.setVersion("0.9.0");
+        screens.setVersion("1.0.0");
         ui::FirewallNotice notice = ui::FirewallNotice::Blocked;
         ui::FirewallAction action = ui::FirewallAction::None;
         screens.setOfflineHelp([&] {
@@ -597,7 +623,7 @@ void runPcDrive(const fs::path& work) {
     std::vector<std::string> copied;  // presse-papiers simulé (le vrai reste intact)
     ui::Screens screens(me.cloud, platform);
     screens.setCloud(true);
-    screens.setVersion("0.9.0");
+    screens.setVersion("1.0.0");
     screens.setExtras({{"google", N_("Google account"), ui::Glyph::Cloud,
                         [&] {
                             ui::drawGooglePage(
@@ -935,7 +961,7 @@ void runSwitch(const fs::path& work) {
     SimHost host(backend, canvas);
     remote::SwitchAppOptions so;
     so.ports = ports;
-    so.version = "0.9.0";
+    so.version = "1.0.0";
 
     // 1er lancement : aucun PC associé. L'app demande l'adresse IP du PC, le PC affiche un
     // code, on le tape sur la Switch (une faute de frappe d'abord), et c'est connecté.
@@ -1210,21 +1236,31 @@ void runSwitch(const fs::path& work) {
             check(host.gameBackups.empty(), "copies du jeu : retour au reglage de la Switch");
         }
 
+        // Sons de l'interface, notés pendant la suite (A, B, flèches, fin de copie).
+        ui::setSoundPlayer([](ui::Sound s) { g_heard.push_back(s); });
+        frames(2);  // messages déjà affichés : notés sans son
+        g_heard.clear();
+
         // Manette : A sur « Les jeux » -> curseur dans la liste ; A sur un jeu -> sa page ;
         // B -> retour à la liste.
         canvas.press(ImGuiKey_GamepadFaceDown);
         frames(4);
         check(app.screens().selected() == "all" && app.screens().depth() == 0, "A : curseur sur le premier jeu");
+        check(heard(ui::Sound::Select) && !heard(ui::Sound::Move), "son : A -> « select », sans « tic »" + heardText());
         canvas.save("switch_les_jeux_curseur");
         canvas.press(ImGuiKey_GamepadFaceDown);
         frames(4);
         check(app.screens().selected() == "all" && app.screens().depth() == 1, "A : page du jeu ouverte depuis la liste");
         canvas.save("switch_jeu_page");
+        g_heard.clear();
         ui::buttons().back = true;
         frames(3);
         check(app.screens().depth() == 0, "B : retour a la liste");
+        check(g_heard.size() == 1 && heard(ui::Sound::Back), "son : B -> « retour » seul" + heardText());
+        g_heard.clear();
         canvas.press(ImGuiKey_GamepadDpadDown);
         frames(3);
+        check(g_heard.size() == 1 && heard(ui::Sound::Move), "son : bas -> « tic »" + heardText());
         canvas.press(ImGuiKey_GamepadDpadDown);
         frames(3);
         canvas.press(ImGuiKey_GamepadFaceDown);
@@ -1233,12 +1269,25 @@ void runSwitch(const fs::path& work) {
         ui::buttons().back = true;
         frames(3);
 
-        // "Envoyer vers le PC" sur Pixel Quest : la save va sur le PC.
+        // "Envoyer vers le PC" sur Pixel Quest : la save va sur le PC. Avant, « Recevoir du PC »
+        // échoue (rien sur le PC) : son « erreur » ; puis l'envoi réussi : son « terminé ».
         const model::GameInfo* pixel = nullptr;
         for (const auto& g : app.model().games()) {
             if (g.name == "Pixel Quest") pixel = &g;
         }
         const std::string pixelId = pixel ? pixel->id : "";
+        g_heard.clear();
+        app.model().sync(pixelId, model::SyncMode::Push);
+        check(waitFor(frame,
+                      [&] {
+                          const model::GameInfo* g = app.model().find(pixelId);
+                          return g && g->pending == 0 && !g->lastMessage.empty() && !g->lastOk;
+                      },
+                      15000),
+              "« Recevoir du PC » sans save sur le PC : refuse");
+        frames(2);
+        check(heard(ui::Sound::Error) && !heard(ui::Sound::Done), "son : copie ratee -> « erreur »" + heardText());
+        g_heard.clear();
         app.model().sync(pixelId, model::SyncMode::Pull);
         check(waitFor(frame,
                       [&] {
@@ -1248,6 +1297,8 @@ void runSwitch(const fs::path& work) {
                       15000),
               "« Envoyer vers le PC » depuis la Switch");
         check(fs::exists(fx.root / "pc" / "PixelQuest" / "game.dat"), "save arrivee sur le PC");
+        frames(2);
+        check(heard(ui::Sound::Done) && !heard(ui::Sound::Error), "son : copie reussie -> « termine »" + heardText());
 
         app.screens().select("add", true);
         frames(4);
@@ -1256,10 +1307,13 @@ void runSwitch(const fs::path& work) {
         // part de la première ligne (en haut de la page, « haut » y reste) : les trois flèches
         // vers le bas ne dépendent pas de l'image où il est entré dans la page.
         app.screens().select("add");
+        g_heard.clear();
         for (int i = 0; i < 2; ++i) {
             canvas.press(ImGuiKey_GamepadDpadUp);
             frames(3);
         }
+        frames(1);
+        check(heard(ui::Sound::Bump), "son : haut en haut de la page -> « bump »" + heardText());
         for (int i = 0; i < 3; ++i) {
             canvas.press(ImGuiKey_GamepadDpadDown);
             frames(3);
@@ -1288,6 +1342,33 @@ void runSwitch(const fs::path& work) {
         app.screens().select("settings", true);
         frames(4);
         canvas.save("switch_parametres");
+
+        // « Sons de l'interface » (dernière ligne des paramètres) : coupés, puis remis.
+        for (int i = 0; i < 25; ++i) {
+            canvas.press(ImGuiKey_GamepadDpadDown);
+            frames(2);
+        }
+        frames(4);
+        canvas.press(ImGuiKey_GamepadFaceDown);
+        frames(3);
+        const bool soundsOff = !ui::soundsEnabled() && host.files["settings.txt"].find("sounds=0") != std::string::npos;
+        canvas.save("switch_parametres_sons");
+        g_heard.clear();
+        canvas.press(ImGuiKey_GamepadDpadUp);
+        frames(3);
+        canvas.press(ImGuiKey_GamepadDpadDown);
+        frames(3);
+        const bool silent = g_heard.empty();
+        canvas.press(ImGuiKey_GamepadFaceDown);
+        frames(3);
+        check(soundsOff && silent && ui::soundsEnabled() &&
+                  host.files["settings.txt"].find("sounds=1") != std::string::npos && heard(ui::Sound::Select),
+              "sons de l'interface : coupes (rien ne s'entend), gardes sur la carte SD, puis remis" + heardText());
+        for (int i = 0; i < 25; ++i) {  // curseur remis en haut : la suite part de « Language »
+            canvas.press(ImGuiKey_GamepadDpadUp);
+            frames(2);
+        }
+        frames(4);
 
         // Langue choisie sur la Switch : gardée sur la carte SD et envoyée au PC (langue commune).
         auto pickLanguage = [&](ImGuiKey move) {
@@ -1794,7 +1875,7 @@ void runSwitchDrive(const fs::path& work) {
     host.files["settings.txt"] = "mode=cloud\n";
     remote::SwitchAppOptions so;
     so.ports = proto::Ports::fromBase(47950);
-    so.version = "0.9.0";
+    so.version = "1.0.0";
     so.autoConnect = false;
     so.http = google;
     so.googleClient = pc::testing::kTestClient;
@@ -2165,10 +2246,13 @@ int main(int argc, char** argv) {
     std::string err;
     net::init(err);
     ui::setEllipsizeHook(noteCut);
+    std::cout << "Sons de l'interface" << std::endl;
+    checkSoundShapes();
     runPc(g_out / "work");
     runPcDrive(g_out / "work");
-    runSwitch(g_out / "work");
+    runSwitch(g_out / "work");  // sons notés à partir de là (voir g_heard)
     runSwitchDrive(g_out / "work");
+    ui::setSoundPlayer(nullptr);
     ui::setEllipsizeHook(nullptr);
     std::cout << std::endl;
     for (const auto& t : g_cut) std::cout << "  raccourci : " << t << std::endl;

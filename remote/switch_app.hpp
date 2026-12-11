@@ -181,6 +181,7 @@ private:
     void loadSwitchSettings();
     void saveSwitchSettings();
     void setSwitchBackups(int n);
+    void setSounds(bool on);
     void syncGameBackups();
     std::map<std::string, int> localGameBackups() const;
     void syncLanguage();
@@ -226,6 +227,7 @@ private:
     std::chrono::steady_clock::time_point nextRetry_{};
     bool askIpPending_ = false;  // saisie de l'IP demandée (faite hors de l'image ImGui)
     int switchBackups_ = 5;      // copies de sécurité gardées par jeu sur la Switch (0 : aucune)
+    bool sounds_ = true;         // sons de l'interface
     std::string lang_ = "en";    // langue de l'app (anglais à la première installation)
     bool langPending_ = false;   // choisie sur la Switch : à envoyer au PC à la connexion
     std::string cacheContent_;   // dernier état écrit sur la carte SD (sans la date)
