@@ -24,8 +24,8 @@ Il y a deux apps, une sur le PC et une sur la Switch. Elles ne tournent que lors
 |---|---|
 | ![Liste des jeux sur le PC](docs/images/pc.png) | ![Liste des jeux sur la Switch](docs/images/switch.png) |
 
-> [!WARNING]
-> MistyFile est en version 0.x et le mode Google Drive est tout nouveau. Gardez une copie de vos sauvegardes importantes (par exemple avec JKSV) avant de l'utiliser.
+> [!TIP]
+> MistyFile met l'ancienne sauvegarde de côté avant chaque remplacement. Avant votre premier essai, gardez quand même une copie de vos sauvegardes importantes (par exemple avec JKSV).
 
 ## Fonctionnalités
 
