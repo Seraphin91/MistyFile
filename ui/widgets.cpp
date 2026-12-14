@@ -7,6 +7,7 @@
 
 #include "imgui_internal.h"
 #include "sound.hpp"
+#include "texts.hpp"
 
 namespace sb::ui {
 namespace {
@@ -123,6 +124,7 @@ void drawLabelSub(ImDrawList* dl, const std::vector<std::string>& label, const s
 
 void setup(Device device, ImFont* regular, ImFont* bold) {
     g_device = device;
+    textView().console = device == Device::Switch;
     g_regular = regular;
     g_bold = bold ? bold : regular;
 
@@ -611,6 +613,29 @@ void drawGlyph(ImDrawList* dl, Glyph glyph, const ImVec2& c, float size, ImU32 c
             dl->AddLine(ImVec2(c.x + s * 0.62f, eave - s * 0.15f), ImVec2(c.x + s * 0.62f, bottom), color, th);
             dl->AddLine(ImVec2(c.x - s * 0.62f, bottom), ImVec2(c.x + s * 0.62f, bottom), color, th);
             dl->AddRectFilled(ImVec2(c.x - s * 0.18f, c.y + s * 0.2f), ImVec2(c.x + s * 0.18f, bottom), color);
+            break;
+        }
+        case Glyph::Tablet: {
+            // Écran au milieu (vide), poignées pleines arrondies vers l'extérieur.
+            const float w = s * 0.98f, h = s * 0.52f, grip = s * 0.36f, r = s * 0.2f;
+            dl->AddRectFilled(ImVec2(c.x - w, c.y - h), ImVec2(c.x - w + grip, c.y + h), color, r,
+                              ImDrawFlags_RoundCornersLeft);
+            dl->AddRectFilled(ImVec2(c.x + w - grip, c.y - h), ImVec2(c.x + w, c.y + h), color, r,
+                              ImDrawFlags_RoundCornersRight);
+            dl->AddRect(ImVec2(c.x - w + grip, c.y - h + th * 0.5f), ImVec2(c.x + w - grip, c.y + h - th * 0.5f), color,
+                        0.0f, th);
+            break;
+        }
+        case Glyph::Clamshell: {
+            // Deux moitiés réunies par la charnière ; écran du haut plus large que celui du bas.
+            const float w = s * 0.78f, h = s * 0.78f, r = s * 0.14f, hinge = s * 0.07f;
+            dl->AddRect(ImVec2(c.x - w, c.y - h - hinge), ImVec2(c.x + w, c.y - hinge), color, r, th);
+            dl->AddRect(ImVec2(c.x - w, c.y + hinge), ImVec2(c.x + w, c.y + h + hinge), color, r, th);
+            dl->AddRectFilled(ImVec2(c.x - w * 0.42f, c.y - hinge), ImVec2(c.x + w * 0.42f, c.y + hinge), color);
+            dl->AddRectFilled(ImVec2(c.x - w * 0.68f, c.y - h * 0.78f - hinge), ImVec2(c.x + w * 0.68f, c.y - h * 0.24f - hinge),
+                              color);
+            dl->AddRectFilled(ImVec2(c.x - w * 0.48f, c.y + h * 0.24f + hinge), ImVec2(c.x + w * 0.48f, c.y + h * 0.78f + hinge),
+                              color);
             break;
         }
     }

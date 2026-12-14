@@ -15,6 +15,10 @@ namespace sb::remote {
 namespace {
 
 using Clock = std::chrono::steady_clock;
+using link::iconFile;
+using link::nowHms;
+using link::quoted;
+using link::trim;
 
 const char* const kLastIpFile = "last_ip.txt";
 const char* const kSettingsFile = "settings.txt";  // réglages propres à la Switch
@@ -22,45 +26,7 @@ const char* const kIdentityFile = "device_id.txt";
 const char* const kPcsFile = "pcs.txt";
 const char* const kCacheFile = "offline.txt";  // dernier état connu (affiché hors ligne)
 
-// Image gardée d'un jeu : "icon_<id>.rgba" ("" si l'id ne convient pas à un nom de fichier).
-std::string iconFile(const std::string& id) {
-    if (id.empty() || id.size() > 32) return "";
-    for (unsigned char c : id) {
-        if (!std::isalnum(c)) return "";
-    }
-    return "icon_" + id + ".rgba";
-}
-
-std::string nowHms() {
-    const std::time_t now = std::time(nullptr);
-    const std::tm* local = std::localtime(&now);
-    char buf[16] = {};
-    if (local) std::strftime(buf, sizeof(buf), "%H:%M:%S", local);
-    return buf;
-}
-
-std::string trim(const std::string& text) {
-    const size_t a = text.find_first_not_of(" \t\r\n");
-    if (a == std::string::npos) return {};
-    const size_t b = text.find_last_not_of(" \t\r\n");
-    return text.substr(a, b - a + 1);
-}
-
-// Une valeur par champ, séparés par des tabulations.
-std::string field(std::string text) {
-    for (auto& c : text) {
-        if (c == '\t' || c == '\n' || c == '\r') c = ' ';
-    }
-    return text;
-}
-
-std::string quoted(const std::string& name) { return name.empty() ? std::string(tr("the PC")) : trf("\"{0}\"", name); }
-
 }  // namespace
-
-SwitchApp::Snapshot::~Snapshot() {
-    for (auto& pc : pcs) crypto::wipe(pc.key.data(), pc.key.size());
-}
 
 SwitchApp::SwitchApp(SwitchHost& host, const SwitchAppOptions& options)
     : host_(host), options_(options), model_(host.backend()) {
@@ -219,33 +185,10 @@ void SwitchApp::loadIdentity() {
     if (!me_.id.empty()) host_.saveText(kIdentityFile, me_.id + "\n");
 }
 
-void SwitchApp::loadPcs() {
-    pcs_.clear();
-    std::istringstream in(host_.loadText(kPcsFile));
-    std::string line;
-    while (std::getline(in, line)) {
-        if (!line.empty() && line.back() == '\r') line.pop_back();
-        if (line.empty() || line[0] == '#') continue;
-        std::vector<std::string> parts;
-        std::istringstream fields(line);
-        std::string part;
-        while (std::getline(fields, part, '\t')) parts.push_back(part);
-        if (parts.size() < 4) continue;
-        KnownPc pc;
-        pc.id = parts[0];
-        pc.ip = parts[2];
-        pc.name = parts[3];
-        if (!secure::isValidId(pc.id) || !crypto::fromHex(parts[1], pc.key.data(), pc.key.size())) continue;
-        pcs_.push_back(pc);
-    }
-}
+void SwitchApp::loadPcs() { pcs_ = link::parsePcs(host_.loadText(kPcsFile)); }
 
 void SwitchApp::savePcs() {
-    std::string text = "# PCs paired with MistyFile (ID, key, last IP, name).\n";
-    for (const auto& pc : pcs_) {
-        text += pc.id + "\t" + crypto::toHex(pc.key.data(), pc.key.size()) + "\t" + field(pc.ip) + "\t" +
-                field(pc.name) + "\n";
-    }
+    std::string text = link::formatPcs(pcs_);
     host_.saveText(kPcsFile, text);
     crypto::wipe(&text[0], text.size());
 }
@@ -279,104 +222,6 @@ void SwitchApp::forgetPc(const std::string& id) {
 
 // ================================================================= Connexion (thread de fond)
 
-SwitchApp::Outcome SwitchApp::attempt(const Plan& plan, const Snapshot& snap) {
-    Outcome out;
-    const secure::KeyLookup keyFor = [&snap](const std::string& id, crypto::Key& key) {
-        for (const auto& pc : snap.pcs) {
-            if (pc.id == id) {
-                key = pc.key;
-                return true;
-            }
-        }
-        return false;
-    };
-    auto known = [&snap](const std::string& id) {
-        return std::any_of(snap.pcs.begin(), snap.pcs.end(), [&](const KnownPc& pc) { return pc.id == id; });
-    };
-    const auto& ports = snap.options.ports;
-    // true : résultat définitif (connecté, code à taper, refus...) ; false : essayer ailleurs.
-    auto tryIp = [&](const std::string& ip) -> bool {
-        std::string err;
-        if (!net::isLocalAddress(ip)) {
-            out.error = trf("{0} is not a local network address: MistyFile only connects to devices on your home network.", ip);
-            return false;
-        }
-        auto agent = net::TcpStream::connectTo(ip, ports.tcp, err, snap.options.connectTimeoutMs);
-        if (!agent) {
-            out.error = trf("The PC at {0} is not responding. Is the PC app open?", ip);
-            return false;
-        }
-        secure::Identity server;
-        secure::Result r = secure::openSession(*agent, snap.me, keyFor, server, err);
-        out.ip = ip;
-        out.server = server;
-        if (r == secure::Result::NotPaired || r == secure::Result::WrongKey) {
-            if (!plan.allowPairing) {
-                if (known(server.id)) {
-                    out.kind = Outcome::Kind::Forgotten;  // ce PC a déconnecté cette Switch
-                    return true;
-                }
-                out.error = trf("{0} ({1}) is not paired with this Switch.", quoted(server.name), ip);
-                return false;
-            }
-            // Première connexion à ce PC : il affiche un code, qu'on tapera ici.
-            agent.reset();
-            auto conn = net::TcpStream::connectTo(ip, ports.control, err, 4000);
-            auto pairing = std::make_unique<secure::Pairing>();
-            if (!conn || !pairing->startClient(*conn, snap.me, err)) {
-                out.error = trf("Pairing failed: {0}", err);
-                return true;
-            }
-            out.server = pairing->peer();
-            out.control = std::move(conn);
-            out.pairing = std::move(pairing);
-            out.kind = Outcome::Kind::NeedCode;
-            return true;
-        }
-        if (r == secure::Result::Refused) {
-            out.error = err;
-            return true;
-        }
-        if (r != secure::Result::Ok) {
-            out.error = trf("Unable to connect to {0}: {1}", ip, err);
-            return false;
-        }
-        auto control = net::TcpStream::connectTo(ip, ports.control, err, snap.options.connectTimeoutMs);
-        secure::Identity server2;
-        if (!control || secure::openSession(*control, snap.me, keyFor, server2, err) != secure::Result::Ok ||
-            server2.id != server.id) {
-            out.error = err.empty() ? std::string(tr("The PC refused the control channel"))
-                                    : trf("The PC refused the control channel: {0}", err);
-            return false;
-        }
-        out.agent = std::move(agent);
-        out.control = std::move(control);
-        out.kind = Outcome::Kind::Connected;
-        return true;
-    };
-
-    for (const auto& ip : plan.ips) {
-        if (tryIp(ip)) return out;
-    }
-    if (plan.discover) {
-        std::string ip, name, err;
-        if (net::discoverServer(snap.broadcast, ports.discovery, proto::kDiscoveryRequest,
-                                proto::kDiscoveryReplyPrefix, snap.options.discoveryMs, ip, name, err)) {
-            if (std::find(plan.ips.begin(), plan.ips.end(), ip) == plan.ips.end()) {
-                out.log.push_back(trf("PC found on the network: {0} ({1})", name, ip));
-                if (tryIp(ip)) return out;
-            }
-        } else if (plan.ips.empty() || out.error.empty()) {
-            out.error = tr("PC not found on the network. Is the PC app open?");
-        }
-    }
-    out.kind = Outcome::Kind::Failed;
-    out.agent.reset();
-    out.control.reset();
-    out.pairing.reset();
-    return out;
-}
-
 void SwitchApp::launch(const Plan& plan) {
     if (worker_.valid()) return;
     workerPlan_ = plan;
@@ -384,12 +229,12 @@ void SwitchApp::launch(const Plan& plan) {
     auto snap = std::make_shared<Snapshot>();
     snap->me = me_;
     snap->pcs = pcs_;
-    snap->options = options_;
+    snap->options = linkOptions();
     if (plan.discover) snap->broadcast = host_.broadcastTargets();
     try {
-        worker_ = std::async(std::launch::async, [plan, snap] { return attempt(plan, *snap); });
+        worker_ = std::async(std::launch::async, [plan, snap] { return link::attempt(plan, *snap); });
     } catch (const std::exception&) {
-        handle(attempt(plan, *snap), plan);  // pas de thread disponible : on le fait ici
+        handle(link::attempt(plan, *snap), plan);  // pas de thread disponible : on le fait ici
     }
 }
 
@@ -485,16 +330,7 @@ void SwitchApp::enterCode(Outcome& outcome) {
     }
 }
 
-std::string SwitchApp::ipPrefill() {
-    if (!lastIp_.empty()) return lastIp_;
-    // Début de l'adresse du réseau local de la Switch : il reste le dernier nombre à taper.
-    for (const auto& target : host_.broadcastTargets()) {
-        if (target == "255.255.255.255") continue;
-        const size_t dot = target.rfind('.');
-        if (dot != std::string::npos) return target.substr(0, dot + 1);
-    }
-    return "192.168.";
-}
+std::string SwitchApp::ipPrefill() { return link::ipPrefill(lastIp_, host_.broadcastTargets()); }
 
 void SwitchApp::askIpAndConnect() {
     std::string ip;
@@ -526,8 +362,8 @@ bool SwitchApp::connectNow(const std::string& ip, std::string& err) {
     Snapshot snap;
     snap.me = me_;
     snap.pcs = pcs_;
-    snap.options = options_;
-    handle(attempt(p, snap), p);
+    snap.options = linkOptions();
+    handle(link::attempt(p, snap), p);
     if (worker_.valid()) handle(worker_.get(), workerPlan_);  // connexion qui suit l'association
     err = connectError_;
     return connected();

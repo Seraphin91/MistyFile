@@ -29,7 +29,10 @@ Controller::~Controller() { stop(); }
 
 bool Controller::start(const ControllerOptions& options, std::string& err) {
     options_ = options;
-    dataDir_ = options.dataDir.empty() ? appDataDir() : options.dataDir;
+    const i18n::ConsoleScope scope(consoleName());
+    dataDir_ = !options.dataDir.empty()              ? options.dataDir
+               : options.console == Console::Switch ? appDataDir()
+                                                    : appDataDir() / consoleKey(options.console);
     configFile_ = dataDir_ / "config.ini";
     backupRoot_ = dataDir_ / "backups";
     iconDir_ = dataDir_ / "icons";
@@ -38,7 +41,7 @@ bool Controller::start(const ControllerOptions& options, std::string& err) {
 
     std::string loadErr;
     const bool loaded = cfg_.load(configFile_, loadErr);
-    i18n::setLanguage(cfg_.app.language);  // anglais à la première installation
+    if (options.setLanguage) i18n::setLanguage(cfg_.app.language);  // anglais à la première installation
     if (!loaded) addLog(trf("Unreadable configuration: {0}", loadErr));
     if (cfg_.app.pcName.empty()) cfg_.app.pcName = hostName();
     loadIcons();
@@ -55,6 +58,7 @@ bool Controller::start(const ControllerOptions& options, std::string& err) {
     security.keyFor = [this](const std::string& id, crypto::Key& key) { return pairings_.find(id, key); };
     security.seen = [this](const std::string& id, const std::string& name) { pairings_.seen(id, name); };
     engine_.setSecurity(std::move(security));
+    engine_.setConsoleName(consoleName());
 
     const std::string bindIp = options.localOnly ? "127.0.0.1" : "0.0.0.0";
     if (!engine_.start(bindIp, options.ports, cfg_.app.pcName, err)) return false;
@@ -228,6 +232,7 @@ void Controller::answerPairing(bool accept) {
 // ================================================================= Boucle
 
 void Controller::tick() {
+    const i18n::ConsoleScope scope(consoleName());
     engine_.runUiTasks();
     for (auto& line : engine_.takeLog()) addLog(line);
 
@@ -298,10 +303,7 @@ void Controller::rebuild() {
         model::GameInfo info;
         info.id = g.id;
         info.name = g.name;
-        info.official = g.loc.kind == agent::Location::Kind::Official;
-        info.sdPath = g.loc.path;
-        info.titleId = g.loc.titleId;
-        info.userId = g.loc.userId;
+        model::setLocation(info, g.loc);
         info.titleName = g.titleName;
         info.userName = g.userName;
         info.pcDir = g.pcDir;
@@ -425,8 +427,9 @@ void Controller::syncAll(Mode mode) {
     int count = 0;
     for (const auto& g : cfg_.games) {
         if (!configuredForSync(g)) continue;
-        syncGame(g.id, mode);
         ++count;
+        if (g.loc.card && states_[g.id].swBusy) continue;  // cartouche absente : déjà dit dans la liste
+        syncGame(g.id, mode);
     }
     if (count == 0) addLog(tr("No game is fully set up."));
 }
@@ -436,24 +439,18 @@ std::string Controller::addGame(const model::NewGame& in, std::string& err) {
     do g.id = newGameId();
     while (cfg_.find(g.id));
     g.name = in.name;
-    if (in.official) {
-        if (!agent::isHex(in.titleId, 16) || !agent::isHex(in.userId, 32)) {
-            err = tr("Choose the game and user on the Switch.");
-            return "";
-        }
-        g.loc.kind = agent::Location::Kind::Official;
-        g.loc.titleId = in.titleId;
-        g.loc.userId = in.userId;
+    if (!model::locationOf(in, g.loc, err)) return "";
+    if (g.loc.console() != options_.console) {
+        err = tr("This game belongs to another console");
+        return "";
+    }
+    if (!g.loc.titleId.empty()) {
         g.titleName = in.titleName;
         g.userName = in.userName;
         if (g.name.empty()) g.name = in.titleName;
-    } else {
-        g.loc.kind = agent::Location::Kind::Sd;
-        g.loc.path = agent::normalizeSdPath(in.sdPath);
-        if (!agent::checkSdPath(g.loc.path, true, err)) return "";
     }
-    fs::path checked;
-    if (!checkPcDir(in.pcDir, checked, err)) return "";
+    PcPlace checked;
+    if (!checkPcPlace(in.pcDir, g.loc, checked, err)) return "";
     g.pcDir = in.pcDir;
     if (g.name.empty()) g.name = tr("New game");
     cfg_.games.push_back(g);
@@ -503,10 +500,16 @@ bool Controller::updateGame(const std::string& id, const std::string& key, const
         touch();
         return true;
     }
-    if (key == "sd" && values.size() == 1 && g->loc.kind == agent::Location::Kind::Sd) {
-        const std::string path = agent::normalizeSdPath(values[0]);
-        if (!agent::checkSdPath(path, true, err)) return false;
-        g->loc.path = path;
+    if (key == "sd" && values.size() == 1 && g->loc.titleId.empty()) {
+        agent::Location next;  // même sorte de jeu, autre dossier (ou autre fichier .sav)
+        if (!agent::Location::fromArgs({g->loc.toArgs()[0], values[0]}, next, err)) return false;
+        g->loc = next;
+    } else if (key == "title" && values.size() == 4 && g->loc.kind == agent::Location::Kind::Ctr) {
+        agent::Location next;  // la 3DS n'a pas d'utilisateurs : "card" (cartouche) ou rien à la place
+        if (!agent::Location::fromArgs({"3ds", values[0]}, next, err)) return false;
+        next.card = values[1] == "card";
+        g->loc = next;
+        g->titleName = values[2];
     } else if (key == "title" && values.size() == 4 && g->loc.kind == agent::Location::Kind::Official) {
         if (!agent::isHex(values[0], 16) || !agent::isHex(values[1], 32)) {
             err = tr("Invalid game or user");
@@ -517,8 +520,8 @@ bool Controller::updateGame(const std::string& id, const std::string& key, const
         g->titleName = values[2];
         g->userName = values[3];
     } else if (key == "pc" && values.size() == 1) {
-        fs::path checked;
-        if (!checkPcDir(values[0], checked, err)) return false;
+        PcPlace checked;
+        if (!checkPcPlace(values[0], g->loc, checked, err)) return false;
         g->pcDir = values[0];
     } else {
         err = tr("Unable to apply the change");
@@ -559,6 +562,12 @@ void Controller::setHomeMode(const std::string& mode) {
     saveConfig();
 }
 
+void Controller::setHomeConsole(Console console) {
+    if (cfg_.app.homeConsole == console) return;
+    cfg_.app.homeConsole = console;
+    saveConfig();
+}
+
 bool Controller::setSettings(const model::Settings& s, std::string& err) {
     if (s.backupsToKeep < 0 || s.backupsToKeep > 100) {
         err = tr("Invalid number of backups (0 to 100)");
@@ -570,7 +579,7 @@ bool Controller::setSettings(const model::Settings& s, std::string& err) {
     cfg_.app.autoCheck = s.autoCheck;
     cfg_.app.textScale = std::clamp(s.textScale, 0.8f, 1.6f);
     cfg_.app.language = i18n::normalize(s.language);
-    i18n::setLanguage(cfg_.app.language);
+    if (options_.setLanguage) i18n::setLanguage(cfg_.app.language);
     engine_.setPcName(cfg_.app.pcName);
     saveConfig();
     touch();
@@ -614,7 +623,7 @@ void Controller::listApps(ui::RowsCallback cb) {
 void Controller::listPc(const std::string& path, bool withImages, ui::RowsCallback cb) {
     ui::Rows rows;
     std::string err;
-    const bool ok = listPcRows(path, withImages, rows, err);
+    const bool ok = listPcRows(path, withImages ? PcFiles::Images : PcFiles::None, rows, err);
     later([cb, ok, err, rows] { cb(ok, err, rows); });
 }
 
@@ -667,7 +676,7 @@ void Controller::setIconSource(const std::string& id, const std::string& source)
     touch();
 }
 
-const ui::IconImage* Controller::icon(const std::string& id) {
+const ui::IconImage* Controller::findIcon(const std::string& id) const {
     auto it = icons_.find(id);
     return it == icons_.end() ? nullptr : &it->second;
 }
@@ -768,7 +777,7 @@ void Controller::autoIcon(const std::string& id) {
 
 // ================================================================= Dossiers du PC
 
-bool Controller::listPcRows(const std::string& path, bool withImages, ui::Rows& rows, std::string& err) {
+bool Controller::listPcRows(const std::string& path, PcFiles files, ui::Rows& rows, std::string& err) {
     rows.clear();
     if (path.empty()) {
 #ifdef _WIN32
@@ -813,17 +822,21 @@ bool Controller::listPcRows(const std::string& path, bool withImages, ui::Rows& 
         return false;
     }
     std::vector<std::pair<std::string, std::string>> dirs;
-    std::vector<std::pair<std::string, std::string>> images;
+    std::vector<std::pair<std::string, std::string>> found;  // images ou saves du dossier
     for (fs::directory_iterator it(dir, fs::directory_options::skip_permission_denied, ec), end; !ec && it != end;
          it.increment(ec)) {
         std::error_code e2;
         const std::string name = pathToUtf8(it->path().filename());
         if (!it->is_directory(e2)) {
-            if (!withImages || !it->is_regular_file(e2)) continue;
+            if (files == PcFiles::None || !it->is_regular_file(e2) || found.size() >= 3000) continue;
+            if (files == PcFiles::Saves) {
+                if (agent::isNdsSaveName(name)) found.push_back({name, pathToUtf8(it->path())});
+                continue;
+            }
             std::string ext = pathToUtf8(it->path().extension());
             for (auto& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
             if (ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".bmp" || ext == ".gif") {
-                if (images.size() < 3000) images.push_back({name, pathToUtf8(it->path())});
+                found.push_back({name, pathToUtf8(it->path())});
             }
             continue;
         }
@@ -841,9 +854,9 @@ bool Controller::listPcRows(const std::string& path, bool withImages, ui::Rows& 
         for (auto& c : y) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
         return x < y;
     });
-    std::sort(images.begin(), images.end());
+    std::sort(found.begin(), found.end());
     for (const auto& d : dirs) rows.push_back({d.first, d.second, "dir"});
-    for (const auto& f : images) rows.push_back({f.first, f.second, "image"});
+    for (const auto& f : found) rows.push_back({f.first, f.second, files == PcFiles::Images ? "image" : "save"});
     return true;
 }
 
@@ -851,7 +864,7 @@ bool Controller::listPcRows(const std::string& path, bool withImages, ui::Rows& 
 
 Controller::Snapshot Controller::takeSnapshot(JobContext& ctx, const GameConfig& game) {
     Snapshot s;
-    if (game.pcConfigured()) s.pcKnown = describePc(game.pcDir, s.pc, s.pcError);
+    if (game.pcConfigured()) s.pcKnown = describePc(game.pcDir, game.loc, s.pc, s.pcError);
     if (game.switchConfigured() && ctx.connected() && !ctx.lost()) {
         std::string err;
         s.swKnown = describeSwitch(ctx, game.loc, s.sw, s.swBusy, err);
@@ -877,7 +890,7 @@ void Controller::runSync(JobContext& ctx, const GameConfig& game, const fs::path
     const Snapshot before = takeSnapshot(ctx, game);
     if (ctx.lost()) return finish(false, tr("Connection to the Switch lost"), nullptr, "");
     if (!before.pcError.empty()) return finish(false, trf("PC: {0}", before.pcError), &before, "");
-    if (before.swBusy) return finish(false, tr("The game is running on the Switch: close it (HOME, then X)."), &before, "");
+    if (before.swBusy) return finish(false, agent::busyText(game.loc), &before, "");
     if (!before.swError.empty()) return finish(false, trf("Switch: {0}", before.swError), &before, "");
 
     GameState probe;

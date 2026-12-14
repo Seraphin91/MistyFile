@@ -5,8 +5,8 @@
 <h1 align="center">MistyFile</h1>
 
 <p align="center">
-  Synchronisez vos sauvegardes entre votre Nintendo Switch et votre PC, en réseau local.<br>
-  Et sur le PC, gardez-les sur votre Google Drive.
+  Synchronisez vos sauvegardes entre votre Nintendo Switch ou 3DS et votre PC, en réseau local.<br>
+  Ou gardez-les sur votre Google Drive.
 </p>
 
 <p align="center">
@@ -18,7 +18,9 @@
 
 Vous jouez au même jeu sur PC (émulateur, portage) et sur Switch en portable ? MistyFile copie la sauvegarde la plus récente d'un appareil à l'autre, en un bouton, sans carte SD à retirer ni fichiers à déplacer à la main.
 
-Il y a deux apps, une sur le PC et une sur la Switch. Elles ne tournent que lorsque vous les ouvrez : rien ne reste en arrière-plan.
+Il y a une app sur le PC et une sur la console. Elles ne tournent que lorsque vous les ouvrez : rien ne reste en arrière-plan.
+
+Nouveau : la [3DS et les jeux DS](#3ds-et-ds-version-dessai), en version d'essai.
 
 | PC | Switch |
 |---|---|
@@ -157,6 +159,32 @@ Changer « Copies sur Google Drive » sur un appareil le change partout (visible
 
 Les versions publiées contiennent déjà tout ce qu'il faut. Pour compiler MistyFile vous-même avec le mode Google Drive, suivez [docs/GOOGLE_CLOUD.md](docs/GOOGLE_CLOUD.md).
 
+### 3DS et DS (version d'essai)
+
+> [!WARNING]
+> L'app 3DS est nouvelle. Gardez une copie de vos sauvegardes importantes (par exemple avec Checkpoint) avant le premier essai.
+
+Pour tous les modèles de 3DS et de 2DS, avec un firmware personnalisé (Luma3DS).
+1. Téléchargez l'app sur la page [Releases](../../releases), puis installez-la de l'une des deux façons :
+   - **sur le menu HOME** (conseillé) : copiez `MistyFile.cia` sur la carte SD, puis installez-le avec FBI (**SD**, le fichier, **Install CIA**) ou GodMode9. MistyFile apparaît sur le menu HOME, avec sa bannière ; le fichier `.cia` peut ensuite être effacé ;
+   - sans rien installer : copiez `MistyFile.3dsx` dans `sdmc:/3ds/MistyFile/`, puis lancez-le depuis le Homebrew Launcher.
+
+   Les deux utilisent les mêmes réglages, les mêmes jeux et la même association avec le PC (`sdmc:/3ds/MistyFile/`).
+2. Choisissez **Google Drive** ou **Réseau local**, comme sur la Switch.
+3. Sur le PC (version 1.1.0 ou plus récente), choisissez la même chose, puis **3DS / DS**. En réseau local, l'association se fait comme avec la Switch : adresse IP du PC, puis code à 6 chiffres.
+4. Onglet **Ajouter** : la cartouche insérée est en haut (ou « Vide »), puis les jeux 3DS installés, puis les jeux DS.
+
+| | Sur la 3DS | Sur le PC |
+|---|---|---|
+| Jeu 3DS, en cartouche ou dématérialisé | sa sauvegarde, créée en lançant le jeu une première fois | le dossier qui contient ses fichiers (émulateur : `…/title/<haut>/<bas>/data/00000001`) |
+| Jeu DS (TWiLight Menu++, nds-bootstrap) | son fichier `.sav` sur la carte SD | un fichier `.sav` |
+
+Boutons : **A** valider, **B** retour, **L** et **R** changer d'onglet, **X** tout synchroniser, **Y** tout vérifier, **START** quitter (retour au menu HOME). Tout se fait aussi au stylet.
+
+Sur Google Drive, les jeux sont rangés dans les dossiers `3ds` et `nds`. Les copies de sécurité de la console sont dans `sdmc:/3ds/MistyFile/backups/`.
+
+Pas encore possible : données supplémentaires de certains jeux (« extdata »), sauvegardes des cartouches DS, DSiWare et console virtuelle.
+
 ### Langue
 
 L'app est en anglais à la première installation. Pour passer en français : **Settings → General → Language**, sur le PC ou la Switch. La langue est commune aux deux apps : la Switch l'envoie au PC à la connexion, et inversement.
@@ -249,7 +277,8 @@ git clone https://github.com/Seraphin91/MistyFile.git
 | `core/` | Code commun PC et Switch : protocole, chiffrement, SHA-256, règles de sécurité, Google Drive (connexion, fichiers, zip), images PNG, QR code, traductions (`core/lang/`) |
 | `ui/`, `remote/` | Écrans communs (Dear ImGui) et logique de l'app Switch, dont son mode Google Drive |
 | `pc/` | App PC (`pc/gui/`, dont le pare-feu Windows), mode Google Drive, HTTPS (WinHTTP), fausse Switch, faux Google, tests automatiques |
-| `switch/` | Partie propre à la console : écran, manette, sons, accès aux sauvegardes |
+| `switch/` | Partie propre à la Switch : écran, manette, sons, accès aux sauvegardes |
+| `compact/`, `3ds/` | App 3DS : interface pour petits écrans, et partie propre à la console |
 | `tools/` | Logo source, génération des icônes, création des paquets de release |
 | `third_party/` | [Dear ImGui](https://github.com/ocornut/imgui) et [miniz](https://github.com/richgel999/miniz) (zip) |
 | `docs/` | Cahier des charges, architecture, guide Google Cloud et captures d'écran |
@@ -280,14 +309,37 @@ Résultat : `switch/MistyFile.nro`.
 
 Pour l'essayer sans retirer la carte SD : appuyez sur **Y** dans le menu homebrew (netloader), puis lancez `nxlink switch/MistyFile.nro`.
 
+### App 3DS
+
+Il faut [devkitPro](https://devkitpro.org/wiki/Getting_Started) avec les paquets `3ds-dev` et `3ds-mbedtls`. Dans le terminal MSYS2 de devkitPro, depuis le dossier du projet :
+```bash
+cd 3ds
+make
+```
+Résultat : `3ds/MistyFile.3dsx`. Pour l'envoyer sans retirer la carte SD : appuyez sur **Y** dans le Homebrew Launcher, puis lancez `3dslink 3ds/MistyFile.3dsx`.
+
+Pour l'app à installer sur le menu HOME, il faut en plus `makerom` ([Project_CTR](https://github.com/3DSGuy/Project_CTR/releases)) et `bannertool` ([3ds-bannertool](https://github.com/carstene1ns/3ds-bannertool/releases)), dans `3ds/tools/` ou dans le PATH :
+```bash
+make cia
+```
+Résultat : `3ds/MistyFile.cia`.
+
+**Musique du menu HOME** (facultative, 3 secondes au plus) : cette commande convertit un MP3, WAV, M4A ou FLAC en `3ds/cia/musique.wav`, utilisé à la compilation suivante. Ce fichier est publié avec le code : ne prenez qu'une musique dont vous avez les droits, et citez son auteur dans [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) si sa licence le demande.
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\make_banner_sound.ps1 "C:\chemin\musique.mp3"
+```
+Pour un son à vous seul, jamais envoyé sur GitHub : `3ds/cia/son.wav` (WAV 16 bits stéréo).
+
 ### Tests
 
 ```powershell
 build\mistyfile-selftest.exe C:\test\dossier-vide
 build\mistyfile-uitest.exe C:\test\captures
+build\mistyfile-uitest-3ds.exe C:\test\captures-3ds
 ```
 - `mistyfile-selftest` : crypto (vecteurs des RFC 4231, 7748, 8439 et 9380), liaison chiffrée, attaques, association, transferts, états, copies, coupures réseau, cache hors ligne, mode Google Drive (avec un faux Google, sans Internet), traductions.
 - `mistyfile-uitest` : les vrais écrans PC (modes réseau local et Google Drive) et Switch dessinés sans fenêtre et enregistrés en PNG, et la navigation à la manette.
+- `mistyfile-uitest-3ds` : la même chose pour les deux écrans de la 3DS.
 
 Pour tester sans console, `mistyfile-fake-switch.exe` imite la Switch avec un dossier du PC :
 ```powershell
@@ -310,20 +362,20 @@ Remplacez `tools/logo.png`, lancez `tools/make_icons.ps1` (il refait `switch/ico
 
 ### Publier une version
 
-1. Mettez le même numéro de version dans `pc/gui/app.hpp` (`kAppVersion`), `pc/gui/mistyfile.rc` (4 endroits), `switch/Makefile` (`APP_VERSION`) et `switch/source/main.cpp` (`kVersion`), et complétez [CHANGELOG.md](CHANGELOG.md). Le script vérifie que tout concorde.
-2. Lancez `powershell -ExecutionPolicy Bypass -File tools\package_release.ps1`. Le script compile les deux apps à neuf, lance les tests et prépare dans `dist/` le zip Windows, le `.nro` et le fichier `SHA256SUMS.txt`. Il s'arrête si `google_client.txt` manque (la release n'aurait pas le mode Google Drive) ou si git ne l'ignore pas.
-3. Envoyez le code sur GitHub et marquez la version (ici 1.0.0) :
+1. Mettez le même numéro de version dans `pc/gui/app.hpp` (`kAppVersion`), `pc/gui/mistyfile.rc` (4 endroits), `switch/Makefile` (`APP_VERSION`), `switch/source/main.cpp` (`kVersion`) et `3ds/source/version.hpp` (`kCtrVersion`), et complétez [CHANGELOG.md](CHANGELOG.md). Le script vérifie que tout concorde.
+2. Lancez `powershell -ExecutionPolicy Bypass -File tools\package_release.ps1`. Le script compile les trois apps à neuf, lance les tests et prépare dans `dist/` le zip Windows, le `.nro`, le `.cia`, le `.3dsx` et le fichier `SHA256SUMS.txt`. Il s'arrête si `google_client.txt` manque (la release n'aurait pas le mode Google Drive) ou si git ne l'ignore pas.
+3. Envoyez le code sur GitHub et marquez la version (ici 1.1.0) :
    ```bash
    git add .
-   git commit -m "Version 1.0.0"
+   git commit -m "Version 1.1.0"
    git push
-   git tag v1.0.0
-   git push origin v1.0.0
+   git tag v1.1.0
+   git push origin v1.1.0
    ```
-4. Sur GitHub, **Releases > Draft a new release** : choisissez le tag, collez le texte de `dist/<version>/notes.md`, et joignez le zip, le `.nro` et `SHA256SUMS.txt`.
+4. Sur GitHub, **Releases > Draft a new release** : choisissez le tag, collez le texte de `dist/<version>/notes.md`, et joignez le zip, le `.nro`, le `.cia`, le `.3dsx` et `SHA256SUMS.txt`.
 
 ## Licence
 
 MistyFile est distribué sous licence MIT : voir [LICENSE](LICENSE). Les bibliothèques incluses ont leur propre licence : voir [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-MistyFile n'est ni affilié à Nintendo, ni approuvé par Nintendo. Nintendo Switch est une marque de Nintendo.
+MistyFile n'est ni affilié à Nintendo, ni approuvé par Nintendo. Nintendo Switch, Nintendo 3DS et Nintendo DS sont des marques de Nintendo.

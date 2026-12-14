@@ -14,7 +14,6 @@
 #include "jpeg.hpp"
 #include "png.hpp"
 #include "remote_model.hpp"
-#include "switch_app.hpp"
 #include "zip.hpp"
 
 namespace sb::remote {
@@ -30,7 +29,7 @@ struct DriveModel::Outcome {
     agent::SaveInfo local;
     std::string localError;
     std::string hash;  // nouvelle référence ("" : inchangée)
-    std::string from;  // "switch", "drive", ou "" (les deux étaient déjà identiques)
+    std::string from;  // cette console ("switch", "3ds"), "drive", ou "" (les deux étaient déjà identiques)
 };
 
 namespace {
@@ -47,7 +46,7 @@ std::string iconFile(const std::string& key) { return "dicon_" + key + ".rgba"; 
 
 std::string hex8(uint32_t v) {
     char buf[9];
-    std::snprintf(buf, sizeof(buf), "%08x", v);
+    std::snprintf(buf, sizeof(buf), "%08x", static_cast<unsigned>(v));
     return buf;
 }
 
@@ -68,8 +67,6 @@ void wipe(std::string& secret) {
     if (!secret.empty()) crypto::wipe(&secret[0], secret.size());
     secret.clear();
 }
-
-std::string busyText() { return tr("The game is running on the Switch: close it (HOME, then X)."); }
 
 // Fichier de passage, supprimé en sortant de la fonction.
 struct TempFile {
@@ -93,7 +90,7 @@ public:
 // Le jeton de renouvellement est chiffré (ChaCha20-Poly1305) avec une clé tirée d'un secret de la
 // console : copié sur une autre console, ou lu depuis la carte SD seule, il ne sert à rien.
 
-bool accountKey(SwitchHost& host, crypto::Key& key) {
+bool accountKey(ConsoleHost& host, crypto::Key& key) {
     std::string secret;
     if (!host.deviceSecret(secret) || secret.empty()) return false;
     const Sha256::Digest d = crypto::hmac(secret.data(), secret.size(), kSealLabel);
@@ -134,7 +131,7 @@ bool unseal(const crypto::Key& key, const std::string& text, std::string& plain)
 
 // ================================================================= Démarrage / arrêt
 
-DriveModel::DriveModel(SwitchHost& host) : host_(host), backend_(host.backend()) {}
+DriveModel::DriveModel(ConsoleHost& host) : host_(host), backend_(host.backend()) {}
 
 DriveModel::~DriveModel() { stop(); }
 
@@ -144,7 +141,7 @@ void DriveModel::start(const DriveOptions& options) {
     client_ = options.client.valid() ? options.client : google::builtinClient();
     http_ = options.http ? options.http : std::make_shared<NoHttp>();
     drive_ = std::make_unique<google::Drive>(*http_, client_, "");
-    store_ = std::make_unique<cloud::Store>(*drive_);
+    store_ = std::make_unique<cloud::Store>(*drive_, std::vector<Console>{backend_.console()});
     // Relancé après un retour à l'accueil : rien ne reste de la fois d'avant (travaux annulés par
     // stop(), messages jamais livrés). Les listes demandées par l'interface restent à servir.
     states_.clear();
@@ -216,8 +213,8 @@ void DriveModel::loadGames() {
         host_.saveText(damaged, text);
         addLog("Google Drive · " + trf("Game list unreadable, set aside: {0}", damaged));
     }
-    settings_.confirmOverwrite = list_.confirmOverwrite;
-    settings_.autoCheck = list_.autoCheck;
+    settings_.confirmOverwrite = list_.options.confirmOverwrite;
+    settings_.autoCheck = list_.options.autoCheck;
 }
 
 void DriveModel::saveGames() {
@@ -234,10 +231,11 @@ void DriveModel::loadIcons() {
     std::string line;
     while (std::getline(in, line)) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
-        if (line.size() != 64 + 1 + 8 || line[64] != ' ') continue;
-        const std::string key = line.substr(0, 64);
+        const size_t space = line.find(' ');
+        if (space == std::string::npos) continue;
+        const std::string key = line.substr(0, space);
         uint32_t version = 0;
-        if (!cloud::validKey(key) || !parseHex8(line.substr(65), version) || version == 0) continue;
+        if (!cloud::validKey(key) || !parseHex8(line.substr(space + 1), version) || version == 0) continue;
         icons_[key].version = version;
     }
 }
@@ -541,8 +539,8 @@ void DriveModel::lostAccount(const std::string& why) {
 
 void DriveModel::rebuild() {
     dirty_ = false;
-    settings_.confirmOverwrite = list_.confirmOverwrite;
-    settings_.autoCheck = list_.autoCheck;
+    settings_.confirmOverwrite = list_.options.confirmOverwrite;
+    settings_.autoCheck = list_.options.autoCheck;
     const bool driveKnown = snap_ != nullptr;
     settings_.driveBackups = driveKnown ? snap_->keepFor("") : -1;
     games_.clear();
@@ -563,10 +561,7 @@ void DriveModel::rebuild() {
         model::GameInfo info;
         info.id = g.id;
         info.name = g.name;
-        info.official = g.loc.kind == agent::Location::Kind::Official;
-        info.sdPath = g.loc.path;
-        info.titleId = g.loc.titleId;
-        info.userId = g.loc.userId;
+        model::setLocation(info, g.loc);
         info.titleName = g.titleName;
         info.userName = g.userName;
         info.pending = st.pending;
@@ -627,10 +622,7 @@ void DriveModel::rebuild() {
             info.name = r.hasMeta && !r.meta.name.empty() ? r.meta.name : r.folderName;
             if (info.name.empty()) info.name = tr("Unknown game");
             if (r.hasMeta) {
-                info.official = r.meta.loc.kind == agent::Location::Kind::Official;
-                info.sdPath = r.meta.loc.path;
-                info.titleId = r.meta.loc.titleId;
-                info.userId = r.meta.loc.userId;
+                model::setLocation(info, r.meta.loc);
                 info.titleName = r.meta.titleName;
                 info.userName = r.meta.userName;
                 info.verdict = Verdict::NotConfigured;
@@ -695,8 +687,11 @@ void DriveModel::syncAll(SyncMode mode) {
     Job job;
     job.kind = Job::Kind::Sync;
     job.mode = mode;
-    for (const auto& g : list_.games) job.games.push_back(taskFor(g));
-    queue(std::move(job));
+    for (const auto& g : list_.games) {
+        if (g.loc.card && states_[g.id].local.busy) continue;  // cartouche absente : déjà dit dans la liste
+        job.games.push_back(taskFor(g));
+    }
+    if (!job.games.empty()) queue(std::move(job));
 }
 
 std::string DriveModel::addGame(const model::NewGame& ng, std::string& err) {
@@ -753,11 +748,8 @@ bool DriveModel::updateGame(const std::string& id, const std::string& key, const
             return false;
         }
         model::NewGame ng;
-        ng.official = r->meta.loc.kind == agent::Location::Kind::Official;
+        model::setLocation(ng, r->meta.loc);
         ng.name = r->meta.name;
-        ng.sdPath = r->meta.loc.path;
-        ng.titleId = r->meta.loc.titleId;
-        ng.userId = r->meta.loc.userId;
         ng.titleName = r->meta.titleName;
         ng.userName = r->meta.userName;
         return !addGame(ng, err).empty();
@@ -846,8 +838,8 @@ bool DriveModel::setSettings(const model::Settings& settings, std::string& err) 
         }
         queueKeep("", "", settings.driveBackups);
     }
-    list_.confirmOverwrite = settings_.confirmOverwrite = settings.confirmOverwrite;
-    list_.autoCheck = settings_.autoCheck = settings.autoCheck;
+    list_.options.confirmOverwrite = settings_.confirmOverwrite = settings.confirmOverwrite;
+    list_.options.autoCheck = settings_.autoCheck = settings.autoCheck;
     saveGames();
     dirty_ = true;
     return true;
@@ -1093,7 +1085,7 @@ bool DriveModel::describe(const agent::Location& loc, agent::SaveInfo& info, std
     auto handle = backend_.openRead(loc, missing, err);
     if (handle) return agent::summarize(handle->reader(), handle->entries, info, err);
     if (missing) return true;  // pas encore de save ici
-    if (info.busy) err = busyText();
+    if (info.busy) err = agent::busyText(loc);
     return false;
 }
 
@@ -1293,9 +1285,10 @@ bool DriveModel::makeIcon(const GameTask& task, std::string& png) {
                     ? gameicon::findAuto(task.loc, task.name, f, jpg)
                     : gameicon::findSource(task.iconSource, f, jpg);
     }
+    // JPEG sur la Switch ; PNG sur la 3DS (fait à partir de l'icône brute du jeu).
     int w = 0, h = 0;
     std::vector<uint8_t> rgba;
-    if (!found || !jpeg::decode(jpg, 1024, w, h, rgba)) return false;
+    if (!found || (!png::decode(jpg, 1024, w, h, rgba) && !jpeg::decode(jpg, 1024, w, h, rgba))) return false;
     png::shrink(w, h, rgba, kIconSend);
     return png::encode(w, h, rgba.data(), png) && png.size() <= cloud::kMaxIconFile;
 }
@@ -1305,7 +1298,7 @@ void DriveModel::syncOne(const GameTask& task, SyncMode mode, cloud::Snapshot& s
     const bool driveHas = r && r->hasSave;
     out.localKnown = describe(task.loc, out.local, out.localError);
     if (out.local.busy) {
-        out.message = busyText();
+        out.message = agent::busyText(task.loc);
         return;
     }
     if (!out.localKnown) {
@@ -1357,7 +1350,7 @@ bool DriveModel::pushOne(const GameTask& task, cloud::Snapshot& snap, Outcome& o
     {
         std::lock_guard<std::mutex> lock(backendMutex_);
         if (backend_.isBusy(task.loc)) {
-            err = busyText();
+            err = agent::busyText(task.loc);
             return false;
         }
         bool missing = false;
@@ -1413,7 +1406,7 @@ bool DriveModel::pushOne(const GameTask& task, cloud::Snapshot& snap, Outcome& o
     info.files = files;
     info.bytes = bytes;
     info.date = cloud::nowText();
-    info.from = "switch";
+    info.from = consoleKey(backend_.console());
     info.device = device_;
     const google::Drive::ReadAt read = [&file](uint64_t offset, void* buf, size_t len) -> size_t {
         file.clear();
@@ -1429,7 +1422,7 @@ bool DriveModel::pushOne(const GameTask& task, cloud::Snapshot& snap, Outcome& o
     out.ok = true;
     out.message = tr("Sent to Google Drive.");
     out.hash = hash;
-    out.from = "switch";
+    out.from = info.from;
     return true;
 }
 
@@ -1485,7 +1478,7 @@ bool DriveModel::pullOne(const GameTask& task, const cloud::SaveFile& save, Outc
     {
         std::lock_guard<std::mutex> lock(backendMutex_);
         if (backend_.isBusy(task.loc)) {
-            err = busyText();
+            err = agent::busyText(task.loc);
             return false;
         }
         auto handle = backend_.openWrite(task.loc, err);

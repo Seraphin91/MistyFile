@@ -4,6 +4,7 @@
 #include "net.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
@@ -119,6 +120,28 @@ fs::path appDataDir() {
         if (!fs::exists(dir, ec) && fs::is_directory(old, ec)) fs::rename(old, dir, ec);
     }
     return dir;
+}
+
+std::string emulatorSaveDir(const std::string& titleId) {
+#ifdef _WIN32
+    const wchar_t* base = _wgetenv(L"APPDATA");
+    if (!base || titleId.size() != 16) return "";
+    std::string id = titleId;
+    for (auto& c : id) {
+        if (!std::isxdigit(static_cast<unsigned char>(c))) return "";
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    const std::string zeros(32, '0');  // les émulateurs n'ont qu'une carte SD, au nom fixe
+    for (const char* name : {"Azahar", "Lime3DS", "Citra"}) {
+        const fs::path dir = fs::path(base) / name / "sdmc" / "Nintendo 3DS" / zeros / zeros / "title" /
+                             id.substr(0, 8) / id.substr(8) / "data" / "00000001";
+        std::error_code ec;
+        if (fs::is_directory(dir, ec)) return pathToUtf8(dir);
+    }
+#else
+    (void)titleId;
+#endif
+    return "";
 }
 
 std::string timestamp() {

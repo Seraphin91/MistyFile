@@ -462,10 +462,14 @@ void RemoteModel::listApps(ui::RowsCallback cb) {
 }
 
 void RemoteModel::listPc(const std::string& path, bool withImages, ui::RowsCallback cb) {
+    listPcFiles(path, withImages ? "images" : "", std::move(cb));
+}
+
+void RemoteModel::listPcFiles(const std::string& path, const std::string& files, ui::RowsCallback cb) {
     Response r;
     std::string err;
     std::vector<std::string> args = {path};
-    if (withImages) args.push_back("images");
+    if (!files.empty()) args.push_back(files);
     bool ok = call(Op::CtlListPcDir, args, r, err);
     if (ok && !r.ok()) {
         ok = false;

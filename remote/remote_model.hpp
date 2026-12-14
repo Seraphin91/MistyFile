@@ -82,6 +82,8 @@ public:
     void listApps(ui::RowsCallback cb) override;
     void listPc(const std::string& path, bool withImages, ui::RowsCallback cb) override;
     std::string offlineSince() const override;
+    // Dossier du PC ; files : "" dossiers seulement, "images", "saves" (fichiers .sav, type "save").
+    void listPcFiles(const std::string& path, const std::string& files, ui::RowsCallback cb);
 
 private:
     using Clock = std::chrono::steady_clock;

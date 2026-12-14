@@ -34,6 +34,21 @@ private:
     std::ifstream in_;
 };
 
+// Save en un seul fichier (jeu DS) : montrée comme une arborescence d'un fichier, agent::kSingleFile,
+// quel que soit son nom sur ce PC. Fichier absent : arborescence vide.
+class SingleFileReader : public TreeReader {
+public:
+    explicit SingleFileReader(fs::path file) : file_(std::move(file)) {}
+    bool list(std::vector<Entry>& out, std::string& err) override;
+    bool openFile(const std::string& path) override;
+    long long read(void* buf, size_t len) override;
+    void closeFile() override;
+
+private:
+    fs::path file_;
+    std::ifstream in_;
+};
+
 // Chemin réel : raccourcis (jonctions, liens) et noms courts (PROGRA~1) résolus sur la partie
 // qui existe déjà. En cas d'échec, renvoie le chemin tel quel.
 fs::path realPath(const fs::path& path);
@@ -69,5 +84,8 @@ bool copyDir(const fs::path& src, const fs::path& dst, std::string& err);
 //   dir -> dir.mistyfile-old, incoming -> dir, puis suppression de l'ancien.
 // Échoue proprement si un programme utilise encore le dossier.
 bool swapDirectories(const fs::path& dir, const fs::path& incoming, std::string& err);
+
+// Remplace file par incoming (même disque) d'un coup.
+bool replaceFile(const fs::path& file, const fs::path& incoming, std::string& err);
 
 }  // namespace sb::pc

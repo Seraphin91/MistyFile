@@ -74,6 +74,7 @@ add_library(sb_core STATIC
     core/model.cpp
     core/net.cpp
     core/nro.cpp
+    core/ds_media.cpp
     core/png.cpp
     core/protocol.cpp
     core/qr.cpp
@@ -91,7 +92,7 @@ if (WIN32)
 endif()
 
 # Modèle de l'app Switch (copie de l'état du PC), sans interface.
-add_library(sb_remote STATIC remote/remote_model.cpp)
+add_library(sb_remote STATIC remote/pc_link.cpp remote/remote_model.cpp)
 target_include_directories(sb_remote PUBLIC remote)
 target_link_libraries(sb_remote PUBLIC sb_core)
 target_compile_options(sb_remote PRIVATE ${SB_WARNINGS})
@@ -134,12 +135,20 @@ add_library(sb_ui STATIC
     ui/screens.cpp
     ui/soft_render.cpp
     ui/sound.cpp
+    ui/texts.cpp
     ui/widgets.cpp
     remote/drive_model.cpp
     remote/switch_app.cpp)
 target_include_directories(sb_ui PUBLIC ui remote)
 target_link_libraries(sb_ui PUBLIC sb_remote imgui)
 target_compile_options(sb_ui PRIVATE ${SB_WARNINGS})
+
+# ---------------------------------------------------------------- App des petites consoles (3DS)
+# Écrans et logique sans rien de propre à la console : testés ici, dessinés en images.
+add_library(sb_compact STATIC compact/console_app.cpp compact/ui.cpp compact/ui_pages.cpp)
+target_include_directories(sb_compact PUBLIC compact)
+target_link_libraries(sb_compact PUBLIC sb_ui)
+target_compile_options(sb_compact PRIVATE ${SB_WARNINGS})
 
 # ---------------------------------------------------------------- Outils de test
 # Fausse Switch (tests sans console), test de bout en bout, captures d'écran des interfaces.
@@ -150,7 +159,9 @@ target_link_libraries(mistyfile-selftest PRIVATE sb_pc sb_remote)
 target_compile_definitions(mistyfile-selftest PRIVATE SB_SOURCE_DIR="${CMAKE_SOURCE_DIR}")  # vérification des traductions
 add_executable(mistyfile-uitest pc/uitest.cpp)
 target_link_libraries(mistyfile-uitest PRIVATE sb_pc sb_ui)
-set(SB_EXECUTABLES mistyfile-fake-switch mistyfile-selftest mistyfile-uitest)
+add_executable(mistyfile-uitest-3ds pc/uitest_3ds.cpp)
+target_link_libraries(mistyfile-uitest-3ds PRIVATE sb_pc sb_compact)
+set(SB_EXECUTABLES mistyfile-fake-switch mistyfile-selftest mistyfile-uitest mistyfile-uitest-3ds)
 
 # ---------------------------------------------------------------- App PC avec interface (Windows)
 if (WIN32)

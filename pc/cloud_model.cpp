@@ -110,9 +110,12 @@ bool isHexText(const std::string& text) {
 // Image reçue du Drive : "<clé>-<version>.png". false : autre fichier.
 bool parseIconFile(const fs::path& file, std::string& key, uint32_t& version) {
     const std::string name = pathToUtf8(file.filename());
-    if (name.size() != 64 + 1 + 8 + 4 || name[64] != '-' || name.compare(73, 4, ".png") != 0) return false;
-    key = name.substr(0, 64);
-    const std::string v = name.substr(65, 8);
+    constexpr size_t kTail = 1 + 8 + 4;  // "-<version>.png"
+    if (name.size() < 64 + kTail) return false;
+    const size_t dash = name.size() - kTail;
+    if (name[dash] != '-' || name.compare(dash + 9, 4, ".png") != 0) return false;
+    key = name.substr(0, dash);
+    const std::string v = name.substr(dash + 1, 8);
     if (!cloud::validKey(key) || !isHexText(v)) return false;
     version = static_cast<uint32_t>(std::stoul(v, nullptr, 16));
     return version != 0;
@@ -250,7 +253,7 @@ bool CloudModel::start(const CloudOptions& options, std::string& err) {
     wake_ = options.wake;
     http_ = options.http ? options.http : std::make_shared<WinHttpClient>("MistyFile");
     drive_ = std::make_unique<google::Drive>(*http_, client_, "");
-    store_ = std::make_unique<cloud::Store>(*drive_);
+    store_ = std::make_unique<cloud::Store>(*drive_, std::vector<Console>(std::begin(kConsoles), std::end(kConsoles)));
 
     StoredAccount stored;
     if (client_.valid() && loadAccount(accountFile_, stored)) {
@@ -293,6 +296,7 @@ void CloudModel::post(std::function<void()> fn) {
 }
 
 void CloudModel::tick() {
+    const i18n::ConsoleScope scope(consoleName(console_));
     std::vector<std::function<void()>> tasks;
     {
         std::lock_guard<std::mutex> lock(uiMutex_);
@@ -341,8 +345,15 @@ bool CloudModel::active() const {
     return (busy_ && !signingIn_) || !queue_.empty();
 }
 
+void CloudModel::setConsole(Console console) {
+    if (console_ == console) return;
+    console_ = console;
+    dirty_ = true;
+    if (started_) rebuild();  // la liste de l'autre partie ne s'affiche pas, même une image
+}
+
 void CloudModel::activate() {
-    if (online() && list_.autoCheck) checkAll();
+    if (online() && list_.optionsFor(console_).autoCheck) checkAll();
 }
 
 void CloudModel::saveList() {
@@ -352,8 +363,8 @@ void CloudModel::saveList() {
 
 model::Settings CloudModel::mergedSettings() const {
     model::Settings s = controller_.settings();
-    s.confirmOverwrite = list_.confirmOverwrite;
-    s.autoCheck = list_.autoCheck;
+    s.confirmOverwrite = list_.optionsFor(console_).confirmOverwrite;
+    s.autoCheck = list_.optionsFor(console_).autoCheck;
     s.driveBackups = snap_ ? snap_->keepFor("") : -1;
     return s;
 }
@@ -416,6 +427,7 @@ void CloudModel::queue(Job job) {
     if ((job.kind == Job::Kind::Trash || job.kind == Job::Kind::Keep) && !job.id.empty()) states_[job.id].pending++;
     if (job.kind == Job::Kind::Sync || job.kind == Job::Kind::Trash) transfers_++;
     job.device = controller_.settings().pcName;
+    job.console = console_;
     {
         std::lock_guard<std::mutex> lock(queueMutex_);
         queue_.push_back(std::move(job));
@@ -533,12 +545,18 @@ void CloudModel::rebuild() {
     const bool driveKnown = snap_ != nullptr;
 
     // Images : celle du jeu du mode local au même emplacement, s'il y en a un (lecture seule).
-    std::map<std::string, const GameConfig*> localByKey;
-    for (const auto& l : controller_.config().games) {
-        if (l.switchConfigured()) localByKey.emplace(cloud::gameKey(l.loc), &l);
-    }
-    std::map<std::string, const model::GameInfo*> localInfo;
-    for (const auto& l : controller_.games()) localInfo[l.id] = &l;
+    struct LocalGame {
+        const Controller* from;
+        const GameConfig* game;
+    };
+    std::map<std::string, LocalGame> localByKey;
+    const auto addLocals = [&](const Controller& c) {
+        for (const auto& l : c.config().games) {
+            if (l.switchConfigured()) localByKey.emplace(cloud::gameKey(l.loc), LocalGame{&c, &l});
+        }
+    };
+    addLocals(controller_);
+    for (const Controller* c : locals_) addLocals(*c);
     iconIds_.clear();
     driveIconIds_.clear();
     // L'image du Drive (faite par la Switch, ou mise par un appareil), gardée ici ; sinon celle du
@@ -551,12 +569,13 @@ void CloudModel::rebuild() {
             return;
         }
         auto local = localByKey.find(key);
-        auto shown = local == localByKey.end() ? localInfo.end() : localInfo.find(local->second->id);
-        if (shown != localInfo.end() && shown->second->iconVersion != 0) {
-            iconIds_[info.id] = local->second->id;
-            info.iconVersion = shown->second->iconVersion;
-            info.iconSource = shown->second->iconSource;
-        }
+        if (local == localByKey.end()) return;
+        const GameConfig& game = *local->second.game;
+        const ui::IconImage* image = local->second.from->findIcon(game.id);
+        if (!image || image->version == 0) return;
+        iconIds_[info.id] = {local->second.from, game.id};
+        info.iconVersion = image->version;
+        info.iconSource = game.iconSource;
     };
 
     games_.clear();
@@ -564,16 +583,14 @@ void CloudModel::rebuild() {
     for (const auto& g : list_.games) {
         const std::string key = cloud::gameKey(g.loc);
         listKeys.insert(key);
+        if (!shown(g)) continue;
         const cloud::RemoteGame* r = driveKnown ? snap_->find(key) : nullptr;
         const bool driveHas = r && r->hasSave;
         const GameState& st = states_[g.id];
         model::GameInfo info;
         info.id = g.id;
         info.name = g.name;
-        info.official = g.loc.kind == agent::Location::Kind::Official;
-        info.sdPath = g.loc.path;
-        info.titleId = g.loc.titleId;
-        info.userId = g.loc.userId;
+        model::setLocation(info, g.loc);
         info.titleName = g.titleName;
         info.userName = g.userName;
         info.pcDir = g.pcDir;
@@ -618,7 +635,7 @@ void CloudModel::rebuild() {
     if (driveKnown) {
         std::vector<model::GameInfo> extra;
         for (const auto& [key, r] : snap_->games) {
-            if (listKeys.count(key) || !r.hasSave) continue;
+            if (listKeys.count(key) || !r.hasSave || consoleOf(cloud::platformOfKey(key)) != console_) continue;
             auto known = driveIds_.find(key);
             if (known == driveIds_.end()) {
                 const std::string id = newId();
@@ -633,10 +650,7 @@ void CloudModel::rebuild() {
             info.name = r.hasMeta && !r.meta.name.empty() ? r.meta.name : r.folderName;
             if (info.name.empty()) info.name = tr("Unknown game");
             if (r.hasMeta) {
-                info.official = r.meta.loc.kind == agent::Location::Kind::Official;
-                info.sdPath = r.meta.loc.path;
-                info.titleId = r.meta.loc.titleId;
-                info.userId = r.meta.loc.userId;
+                model::setLocation(info, r.meta.loc);
                 info.titleName = r.meta.titleName;
                 info.userName = r.meta.userName;
                 info.verdict = Verdict::NotConfigured;
@@ -679,7 +693,7 @@ void CloudModel::checkAll() {
     Job job;
     job.kind = Job::Kind::Check;
     for (const auto& g : list_.games) {
-        if (!g.pcDir.empty()) job.games.push_back(taskFor(g));
+        if (shown(g) && !g.pcDir.empty()) job.games.push_back(taskFor(g));
     }
     queue(std::move(job));  // même sans jeu : la liste du Drive montre ceux des autres appareils
 }
@@ -700,7 +714,7 @@ void CloudModel::syncAll(SyncMode mode) {
     job.kind = Job::Kind::Sync;
     job.mode = mode;
     for (const auto& g : list_.games) {
-        if (!g.pcDir.empty()) job.games.push_back(taskFor(g));
+        if (shown(g) && !g.pcDir.empty()) job.games.push_back(taskFor(g));
     }
     if (job.games.empty()) {
         controller_.addLog(tr("No game is fully set up."));
@@ -712,8 +726,8 @@ void CloudModel::syncAll(SyncMode mode) {
 std::string CloudModel::addGame(const model::NewGame& ng, std::string& err) {
     cloud::ListGame g;
     if (!cloud::makeGame(list_, ng, g, err)) return "";
-    fs::path checked;
-    if (!checkPcDir(g.pcDir, checked, err)) return "";
+    PcPlace checked;
+    if (!checkPcPlace(g.pcDir, g.loc, checked, err)) return "";
     // Le même jeu était déjà sur le Drive (autre appareil) : il garde son identifiant (sa place à l'écran).
     auto known = driveIds_.find(cloud::gameKey(g.loc));
     if (known != driveIds_.end()) {
@@ -758,7 +772,8 @@ bool CloudModel::updateGame(const std::string& id, const std::string& key, const
             return false;
         }
         if (key != "pc" || values.size() != 1) {
-            err = tr("Choose the PC folder of this game first");
+            err = cloud::platformOfKey(driveKey) == Platform::Nds ? tr("Choose the save file of this game on the PC first")
+                                               : tr("Choose the PC folder of this game first");
             return false;
         }
         const cloud::RemoteGame* r = snap_ ? snap_->find(driveKey) : nullptr;
@@ -767,11 +782,8 @@ bool CloudModel::updateGame(const std::string& id, const std::string& key, const
             return false;
         }
         model::NewGame ng;
-        ng.official = r->meta.loc.kind == agent::Location::Kind::Official;
+        model::setLocation(ng, r->meta.loc);
         ng.name = r->meta.name;
-        ng.sdPath = r->meta.loc.path;
-        ng.titleId = r->meta.loc.titleId;
-        ng.userId = r->meta.loc.userId;
         ng.titleName = r->meta.titleName;
         ng.userName = r->meta.userName;
         ng.pcDir = values[0];
@@ -819,8 +831,8 @@ bool CloudModel::updateGame(const std::string& id, const std::string& key, const
             err = tr("Transfer in progress, please wait.");
             return false;
         }
-        fs::path checked;
-        if (!checkPcDir(values[0], checked, err)) return false;
+        PcPlace checked;
+        if (!checkPcPlace(values[0], g->loc, checked, err)) return false;
         g->pcDir = values[0];
         GameState& st = states_[id];
         st.pcKnown = false;
@@ -869,9 +881,9 @@ bool CloudModel::setSettings(const model::Settings& settings, std::string& err) 
     app.confirmOverwrite = controller_.settings().confirmOverwrite;
     app.autoCheck = controller_.settings().autoCheck;
     if (!controller_.setSettings(app, err)) return false;
-    if (list_.confirmOverwrite != settings.confirmOverwrite || list_.autoCheck != settings.autoCheck) {
-        list_.confirmOverwrite = settings.confirmOverwrite;
-        list_.autoCheck = settings.autoCheck;
+    cloud::ListOptions& options = list_.optionsFor(console_);
+    if (options != cloud::ListOptions{settings.confirmOverwrite, settings.autoCheck}) {
+        options = {settings.confirmOverwrite, settings.autoCheck};
         saveList();
     }
     if (driveChanged) queueKeep("", "", settings.driveBackups);
@@ -882,7 +894,7 @@ bool CloudModel::setSettings(const model::Settings& settings, std::string& err) 
 
 const ui::IconImage* CloudModel::icon(const std::string& id) {
     auto it = iconIds_.find(id);
-    if (it != iconIds_.end()) return controller_.icon(it->second);
+    if (it != iconIds_.end()) return it->second.first->findIcon(it->second.second);
     auto key = driveIconIds_.find(id);
     if (key == driveIconIds_.end()) return nullptr;
     auto d = driveIcons_.find(key->second);
@@ -904,19 +916,21 @@ const ui::IconImage* CloudModel::icon(const std::string& id) {
 // Thread de l'interface : ce que la vérification doit faire des images (voir syncIcons).
 void CloudModel::prepareIcons(Job& job) {
     for (const auto& [key, d] : driveIcons_) job.iconHave[key] = d.version;
-    std::map<std::string, std::string> localByKey;  // clé -> jeu du mode local qui a une image
-    for (const auto& l : controller_.config().games) {
-        if (!l.switchConfigured()) continue;
-        const ui::IconImage* image = controller_.icon(l.id);
-        if (!image || image->version == 0 || image->width <= 0) continue;
-        const std::string key = cloud::gameKey(l.loc);
-        localByKey.emplace(key, l.id);
-    }
+    std::map<std::string, const ui::IconImage*> localByKey;  // clé -> image du jeu du mode local
+    const auto addLocals = [&localByKey](const Controller& c) {
+        for (const auto& l : c.config().games) {
+            if (!l.switchConfigured()) continue;
+            const ui::IconImage* image = c.findIcon(l.id);
+            if (image && image->version != 0 && image->width > 0) localByKey.emplace(cloud::gameKey(l.loc), image);
+        }
+    };
+    addLocals(controller_);
+    for (const Controller* c : locals_) addLocals(*c);
     const cloud::Snapshot* snap = snap_.get();
     for (auto& t : job.games) {
         auto local = localByKey.find(t.key);
         if (local == localByKey.end()) continue;
-        const ui::IconImage* image = controller_.icon(local->second);
+        const ui::IconImage* image = local->second;
         const std::string version = hex8(image->version);
         const cloud::RemoteGame* r = snap ? snap->find(t.key) : nullptr;
         if (t.iconRef == version && r && r->hasIcon) continue;  // déjà sur le Drive
@@ -1047,6 +1061,7 @@ void CloudModel::run() {
             signingIn_ = job.kind == Job::Kind::SignIn;
             drive_->resetCancel();  // sous le verrou : une annulation demandée après compte pour ce travail
         }
+        const i18n::ConsoleScope scope(consoleName(job.console));
         device_ = job.device;
         switch (job.kind) {
             case Job::Kind::SignIn: runSignIn(job.gen); break;
@@ -1176,12 +1191,12 @@ void CloudModel::runCheck(const Job& job) {
     auto snap = std::make_shared<cloud::Snapshot>();
     std::string err;
     const bool ok = store_->scan(*snap, err);
-    if (ok) store_->tidy(*snap);  // dossiers d'avant la 0.7 rangés dans MistyFile/switch
+    if (ok) store_->tidy(*snap);  // dossiers d'avant la 0.7 rangés dans celui de leur machine
     if (drive_->cancelled()) err.clear();
     std::vector<std::pair<std::string, Outcome>> pcs;
     for (const auto& t : job.games) {
         Outcome o;
-        o.pcKnown = describePc(t.pcDir, o.pc, o.pcError);
+        o.pcKnown = describePc(t.pcDir, t.meta.loc, o.pc, o.pcError);
         pcs.emplace_back(t.id, std::move(o));
     }
     post([this, ok, snap = std::shared_ptr<const cloud::Snapshot>(snap), err, pcs = std::move(pcs)] {
@@ -1303,7 +1318,7 @@ bool CloudModel::syncIcons(const Job& job, cloud::Snapshot& snap) {
 void CloudModel::syncOne(const GameTask& task, SyncMode mode, cloud::Snapshot& snap, Outcome& out) {
     const cloud::RemoteGame* r = snap.find(task.key);
     const bool driveHas = r && r->hasSave;
-    out.pcKnown = describePc(task.pcDir, out.pc, out.pcError);
+    out.pcKnown = describePc(task.pcDir, task.meta.loc, out.pc, out.pcError);
     if (!out.pcKnown) {
         out.message = trf("PC: {0}", out.pcError);
         return;
@@ -1334,8 +1349,8 @@ void CloudModel::syncOne(const GameTask& task, SyncMode mode, cloud::Snapshot& s
 }
 
 bool CloudModel::pushOne(const GameTask& task, cloud::Snapshot& snap, Outcome& out, std::string& err) {
-    fs::path dir;
-    if (!checkPcDir(task.pcDir, dir, err)) return false;
+    PcPlace place;
+    if (!checkPcPlace(task.pcDir, task.meta.loc, place, err)) return false;
     const TempFile temp{tempFile("mistyfile-up-")};
     std::fstream file(temp.path, std::ios::in | std::ios::out | std::ios::binary | std::ios::trunc);
     if (!file) {
@@ -1350,13 +1365,13 @@ bool CloudModel::pushOne(const GameTask& task, cloud::Snapshot& snap, Outcome& o
     uint64_t bytes = 0;
     {
         std::lock_guard<std::mutex> lock(pcSaveMutex());
-        if (isEmptyOrMissing(dir)) {
+        if (place.empty()) {
             err = tr("No save data in the PC folder");
             return false;
         }
-        DirReader reader(dir);
+        const auto reader = place.reader();
         std::vector<Entry> entries;
-        if (!reader.list(entries, err)) return false;
+        if (!reader->list(entries, err)) return false;
         for (const auto& e : entries) files += e.isDir ? 0 : 1;
         bytes = totalBytes(entries);
         const std::string label = trf("Compressing: {0}", task.name);
@@ -1366,7 +1381,7 @@ bool CloudModel::pushOne(const GameTask& task, cloud::Snapshot& snap, Outcome& o
             file.write(static_cast<const char*>(data), static_cast<std::streamsize>(len));
             return static_cast<bool>(file);
         };
-        if (!zip::zipTree(reader, std::move(entries), write, zipSize, digest, err,
+        if (!zip::zipTree(*reader, std::move(entries), write, zipSize, digest, err,
                           [&](uint64_t done, uint64_t total) { progress(label, done, total); })) {
             return false;
         }
@@ -1420,8 +1435,8 @@ bool CloudModel::pushOne(const GameTask& task, cloud::Snapshot& snap, Outcome& o
 }
 
 bool CloudModel::pullOne(const GameTask& task, const cloud::SaveFile& save, Outcome& out, std::string& err) {
-    fs::path dir;
-    if (!checkPcDir(task.pcDir, dir, err)) return false;
+    PcPlace place;
+    if (!checkPcPlace(task.pcDir, task.meta.loc, place, err)) return false;
     if (save.zipSize > kMaxZip) {
         err = tr("Zip content too large");
         return false;
@@ -1463,9 +1478,8 @@ bool CloudModel::pullOne(const GameTask& task, const cloud::SaveFile& save, Outc
         return false;
     }
 
-    // 2. Décompression à côté du dossier : la save du PC n'est pas touchée avant la fin.
-    fs::path incoming = dir;
-    incoming += ".mistyfile-drive";
+    // 2. Décompression à côté de la save du PC : elle n'est pas touchée avant la fin.
+    const fs::path incoming = place.incoming(".mistyfile-drive");
     removeQuietly(incoming);
     std::error_code ec;
     fs::create_directories(incoming, ec);
@@ -1506,8 +1520,8 @@ bool CloudModel::pullOne(const GameTask& task, const cloud::SaveFile& save, Outc
 
     // 3. Copie de sécurité de la save du PC, puis remplacement d'un coup.
     std::string note;
-    if (!installIncoming(dir, incoming, digest, task.backupDir, task.keep, note, err)) return false;
-    out.pcKnown = describePc(task.pcDir, out.pc, out.pcError);
+    if (!installIncoming(place, incoming, digest, task.backupDir, task.keep, note, err)) return false;
+    out.pcKnown = describePc(task.pcDir, task.meta.loc, out.pc, out.pcError);
     out.ok = true;
     out.message = tr("Received from Google Drive.");
     if (!note.empty()) out.message += " " + note;

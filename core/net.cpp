@@ -1,7 +1,9 @@
 #include "net.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cstring>
+#include <thread>
 
 #include "crypto.hpp"
 #include "i18n.hpp"
@@ -32,13 +34,28 @@ static int lastNetError() { return errno; }
 static bool interrupted() { return errno == EINTR; }
 #endif
 
+#ifdef __3DS__
+// libctru : numéro d'erreur du service réseau de la console (-26...) -> -errno.
+extern "C" int _net_convert_error(int code);
+#endif
+
 namespace sb::net {
 namespace {
 
+#ifdef __3DS__
+constexpr int kTcpTimeoutMs = 20000;  // pendant une copie, le menu HOME et l'extinction attendent
+std::atomic<bool> g_cancelWaits{false};
+#else
 constexpr int kTcpTimeoutMs = 120000;
+#endif
 // Messages chiffrés d'au plus 128 Ko : peu d'appels système et peu d'en-têtes.
 constexpr size_t kBufferSize = 128 * 1024;
+#ifdef __3DS__
+constexpr int kSocketBuffer = 64 * 1024;  // la console a 1 Mo pour toutes ses sockets
+constexpr int kSliceMs = 50;
+#else
 constexpr int kSocketBuffer = 1024 * 1024;
+#endif
 
 sock_t toSock(intptr_t fd) { return static_cast<sock_t>(fd); }
 intptr_t fromSock(sock_t s) { return s == kInvalidSock ? -1 : static_cast<intptr_t>(s); }
@@ -51,6 +68,9 @@ void setRecvTimeout(sock_t s, int ms) {
 #ifdef _WIN32
     const DWORD value = static_cast<DWORD>(ms);
     setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&value), sizeof(value));
+#elif defined(__3DS__)
+    (void)s;  // option absente : on attend les données avant chaque lecture (voir waitForData)
+    (void)ms;
 #else
     timeval value{};
     value.tv_sec = ms / 1000;
@@ -85,6 +105,20 @@ int waitSocket(sock_t s, int timeoutMs) {
     tv.tv_usec = (timeoutMs % 1000) * 1000;
     const int rc = ::select(0, &set, nullptr, nullptr, timeoutMs < 0 ? nullptr : &tv);
     return rc < 0 ? -1 : (rc > 0 ? 1 : 0);
+#elif defined(__3DS__)
+    // Par petites tranches : un appel réseau en cours fait attendre ceux des autres fils, et poll()
+    // peut attendre tout son délai alors que la socket est prête.
+    const auto start = std::chrono::steady_clock::now();
+    while (true) {
+        if (g_cancelWaits) return -1;
+        pollfd p{};
+        p.fd = s;
+        p.events = POLLIN;
+        const int rc = ::poll(&p, 1, timeoutMs < 0 ? kSliceMs : std::min(timeoutMs, kSliceMs));
+        if (rc > 0) return 1;
+        if (rc < 0 && errno != EINTR) return -1;
+        if (timeoutMs >= 0 && std::chrono::steady_clock::now() - start >= std::chrono::milliseconds(timeoutMs)) return 0;
+    }
 #else
     pollfd p{};
     p.fd = s;
@@ -94,6 +128,17 @@ int waitSocket(sock_t s, int timeoutMs) {
         rc = ::poll(&p, 1, timeoutMs);
     } while (rc < 0 && errno == EINTR);
     return rc < 0 ? -1 : (rc > 0 ? 1 : 0);
+#endif
+}
+
+// 3DS : pas de délai de lecture sur une socket, on attend donc les données avant de lire.
+bool waitForData(sock_t s, int timeoutMs) {
+#ifdef __3DS__
+    return waitSocket(s, timeoutMs) == 1;
+#else
+    (void)s;
+    (void)timeoutMs;
+    return true;  // setRecvTimeout
 #endif
 }
 
@@ -127,18 +172,26 @@ bool connectWithTimeout(sock_t s, const sockaddr_in& addr, int timeoutMs) {
         timeval tv{};
         tv.tv_sec = timeoutMs / 1000;
         tv.tv_usec = (timeoutMs % 1000) * 1000;
-        if (::select(0, nullptr, &writable, &failed, &tv) > 0 && FD_ISSET(s, &writable)) {
-            int soErr = 0;
-            int len = sizeof(soErr);
-            ok = getsockopt(s, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&soErr), &len) == 0 && soErr == 0;
+        int error = WSAETIMEDOUT;
+        if (::select(0, nullptr, &writable, &failed, &tv) > 0) {
+            int len = sizeof(error);
+            if (getsockopt(s, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&error), &len) != 0) error = WSAGetLastError();
+            ok = error == 0 && FD_ISSET(s, &writable);
         }
+        WSASetLastError(error);  // pour le message
     }
+    const int error = WSAGetLastError();
     u_long off = 0;
     ioctlsocket(s, FIONBIO, &off);
+    WSASetLastError(error);
     return ok;
 #else
     const int flags = fcntl(s, F_GETFL, 0);
     if (flags < 0 || fcntl(s, F_SETFL, flags | O_NONBLOCK) < 0) return ::connect(s, sa, sizeof(addr)) == 0;
+#ifdef __3DS__
+    int error = 0;
+    const bool ok = connectWithin(s, sa, sizeof(addr), timeoutMs, error);
+#else
     bool ok = ::connect(s, sa, sizeof(addr)) == 0;
     if (!ok && (errno == EINPROGRESS || errno == EAGAIN || errno == EALREADY)) {
         pollfd p{};
@@ -154,12 +207,94 @@ bool connectWithTimeout(sock_t s, const sockaddr_in& addr, int timeoutMs) {
             ok = getsockopt(s, SOL_SOCKET, SO_ERROR, &soErr, &len) == 0 && soErr == 0;
         }
     }
+#endif
     fcntl(s, F_SETFL, flags);
+#ifdef __3DS__
+    if (!ok) errno = error;  // pour le message
+#endif
     return ok;
 #endif
 }
 
+ConnectFail failOf(int error) {
+#ifdef _WIN32
+    switch (error) {
+        case WSAETIMEDOUT: return ConnectFail::Timeout;
+        case WSAECONNREFUSED: return ConnectFail::Refused;
+        case WSAEHOSTUNREACH:
+        case WSAENETUNREACH: return ConnectFail::Unreachable;
+        default: return ConnectFail::Other;
+    }
+#elif defined(__3DS__)
+    switch (error) {
+        case ETIMEDOUT: return ConnectFail::Timeout;
+        case ECONNREFUSED:
+        case ECONNRESET: return ConnectFail::Refused;
+        case EHOSTUNREACH:
+        case ENETUNREACH: return ConnectFail::Unreachable;
+        default: return ConnectFail::Other;
+    }
+#else
+    (void)error;
+    return ConnectFail::Other;
+#endif
+}
+
 }  // namespace
+
+#ifdef __3DS__
+void cancelWaits() { g_cancelWaits = true; }
+bool waitsCancelled() { return g_cancelWaits; }
+
+// Sur une vraie 3DS (pas dans les émulateurs), SO_ERROR peut encore dire « connexion en cours » une
+// fois la connexion établie : il ne permet pas de conclure. Un second connect() tranche : EISCONN
+// veut dire « déjà connectée ». Et il est donné avec le numéro du service de la console (-26), que
+// libctru ne traduit pas.
+bool connectWithin(int fd, const void* addr, size_t addrLen, int timeoutMs, int& error) {
+    const auto* sa = static_cast<const sockaddr*>(addr);
+    const auto size = static_cast<socklen_t>(addrLen);
+    // EINVAL : réponse de certains systèmes à un connect() répété trop tôt.
+    const auto pending = [](int e) {
+        return e == EINPROGRESS || e == EALREADY || e == EAGAIN || e == EINTR || e == EINVAL;
+    };
+    const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+    error = ECANCELED;
+    if (g_cancelWaits) return false;
+    if (::connect(fd, sa, size) == 0) return true;
+    error = errno;
+    if (error == EISCONN) return true;
+    if (!pending(error) || error == EINVAL) return false;
+    for (int turn = 1;; ++turn) {
+        pollfd p{};
+        p.fd = fd;
+        p.events = POLLOUT;
+        const int rc = ::poll(&p, 1, std::min(timeoutMs, kSliceMs));
+        int state = 0;
+        socklen_t len = sizeof(state);
+        const bool known = getsockopt(fd, SOL_SOCKET, SO_ERROR, &state, &len) == 0;
+        if (state < 0) state = -_net_convert_error(state);
+        if (known && state == EISCONN) return true;
+        if (known && state != 0 && !pending(state)) {  // refusée, injoignable...
+            error = state;
+            return false;
+        }
+        const bool writable = rc > 0 && (p.revents & POLLOUT) != 0;
+        if (writable && known && state == 0 && (p.revents & (POLLERR | POLLHUP)) == 0) return true;
+        if (rc > 0 || turn % 4 == 0) {  // de temps en temps même si poll() ne signale rien
+            if (::connect(fd, sa, size) == 0 || errno == EISCONN) return true;
+            if (!pending(errno)) {
+                error = errno;
+                return false;
+            }
+        }
+        if (g_cancelWaits || std::chrono::steady_clock::now() >= end) {
+            error = g_cancelWaits ? ECANCELED : ETIMEDOUT;
+            return false;
+        }
+        if (rc != 0) std::this_thread::sleep_for(std::chrono::milliseconds(10));  // poll() n'a pas attendu
+    }
+}
+#endif
 
 bool isLocalAddress(const std::string& ip) {
     sockaddr_in addr;
@@ -214,6 +349,7 @@ bool TcpStream::readRaw(void* data, size_t len) {
         }
         // Tampon vide : avant d'attendre une réponse, on envoie ce qui reste.
         if (!out_.empty() && !flush()) return false;
+        if (!waitForData(toSock(fd_), kTcpTimeoutMs)) return false;
         const int n = static_cast<int>(::recv(toSock(fd_), in_.data(), static_cast<int>(in_.size()), 0));
         if (n < 0) {
             if (interrupted()) continue;
@@ -375,7 +511,8 @@ void TcpStream::abort() {
 }
 
 std::unique_ptr<TcpStream> TcpStream::connectTo(const std::string& ip, uint16_t port, std::string& err,
-                                                int timeoutMs) {
+                                                int timeoutMs, ConnectFail* why) {
+    if (why) *why = ConnectFail::Other;
     sockaddr_in addr;
     if (!makeAddr(ip, port, addr)) {
         err = trf("Invalid IP address: {0}", ip);
@@ -387,10 +524,12 @@ std::unique_ptr<TcpStream> TcpStream::connectTo(const std::string& ip, uint16_t 
         return nullptr;
     }
     if (!connectWithTimeout(s, addr, timeoutMs)) {
+        if (why) *why = failOf(lastNetError());
         err = errText(trf("Unable to connect to {0}", ip));
         closeSock(s);
         return nullptr;
     }
+    if (why) *why = ConnectFail::None;
     setupStreamSocket(s);
     return std::unique_ptr<TcpStream>(new TcpStream(fromSock(s), ip));
 }
@@ -511,6 +650,7 @@ bool discoverServer(const std::vector<std::string>& targets, uint16_t port, cons
         sockaddr_in from;
         std::memset(&from, 0, sizeof(from));
         socklen_t fromLen = sizeof(from);
+        if (!waitForData(s, timeoutMs / attempts)) continue;
         const int n = static_cast<int>(::recvfrom(s, buf, static_cast<int>(sizeof(buf)), 0,
                                                   reinterpret_cast<sockaddr*>(&from), &fromLen));
         if (n <= 0) continue;

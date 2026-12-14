@@ -29,6 +29,7 @@
 #include <vector>
 
 #include "binary_io.hpp"
+#include "platform.hpp"
 #include "tree.hpp"
 
 namespace sb::proto {
@@ -38,6 +39,7 @@ constexpr uint32_t kVersion = 4;  // 4 : statut Busy (MistyFile 0.5)
 constexpr uint16_t kTcpPort = 47820;
 constexpr uint16_t kDiscoveryPort = 47821;
 constexpr uint16_t kControlPort = 47822;
+constexpr uint16_t kN3dsBasePort = 47830;  // app 3DS : 47830 à 47832, à part de la Switch
 constexpr const char* kDiscoveryRequest = "MISTYFILE_DISCOVER";
 constexpr const char* kDiscoveryReplyPrefix = "MISTYFILE_HERE:";  // suivi du nom du PC
 constexpr size_t kMaxBlob = 4 * 1024 * 1024;
@@ -48,6 +50,7 @@ struct Ports {
     uint16_t discovery = kDiscoveryPort;
     uint16_t control = kControlPort;
     static Ports fromBase(uint16_t base) { return Ports{base, static_cast<uint16_t>(base + 1), static_cast<uint16_t>(base + 2)}; }
+    static Ports forConsole(Console c) { return c == Console::N3ds ? fromBase(kN3dsBasePort) : Ports(); }
 };
 
 enum class Op : uint8_t {
@@ -80,7 +83,8 @@ enum class Op : uint8_t {
 
 bool isKnownOp(uint8_t op);
 
-// Busy : le jeu est ouvert sur la Switch (sa save ne peut pas être lue ou remplacée).
+// Busy : le jeu est ouvert sur la Switch, ou sa cartouche n'est pas dans la 3DS (sa save ne peut pas
+// être lue ou remplacée).
 enum class Status : uint8_t { Ok = 0, Refused = 1, Error = 2, Busy = 3 };
 
 using Row = std::vector<std::string>;

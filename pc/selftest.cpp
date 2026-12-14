@@ -22,6 +22,7 @@
 #include "control_server.hpp"
 #include "controller.hpp"
 #include "crypto.hpp"
+#include "ds_media.hpp"
 #include "engine.hpp"
 #include "fake_backend.hpp"
 #include "fs_tree.hpp"
@@ -228,6 +229,49 @@ void testCrypto() {
         uint8_t tag[16];
         crypto::poly1305(tag, bytes(pkey), bytes(msg), msg.size());
         check(hexOf(tag, 16) == "a8061dc1305136c6c22b8baf0c0127a9", "Poly1305 (RFC 8439, 2.5.2)");
+        crypto::poly1305For32Bits(tag, bytes(pkey), bytes(msg), msg.size());
+        check(hexOf(tag, 16) == "a8061dc1305136c6c22b8baf0c0127a9", "Poly1305 de la 3DS (RFC 8439, 2.5.2)");
+
+        // Cas limites de la RFC 8439 (annexe A.3) : retenues et réduction modulo 2^130 - 5.
+        const struct {
+            const char *key, *data, *tag;
+        } kEdge[] = {
+            {"0200000000000000000000000000000000000000000000000000000000000000", "ffffffffffffffffffffffffffffffff",
+             "03000000000000000000000000000000"},
+            {"02000000000000000000000000000000ffffffffffffffffffffffffffffffff", "02000000000000000000000000000000",
+             "03000000000000000000000000000000"},
+            {"0100000000000000000000000000000000000000000000000000000000000000",
+             "fffffffffffffffffffffffffffffffff0ffffffffffffffffffffffffffffff11000000000000000000000000000000",
+             "05000000000000000000000000000000"},
+            {"0100000000000000000000000000000000000000000000000000000000000000",
+             "fffffffffffffffffffffffffffffffffbfefefefefefefefefefefefefefefe01010101010101010101010101010101",
+             "00000000000000000000000000000000"},
+            {"0200000000000000000000000000000000000000000000000000000000000000", "fdffffffffffffffffffffffffffffff",
+             "faffffffffffffffffffffffffffffff"},
+            {"0100000000000000040000000000000000000000000000000000000000000000",
+             "e33594d7505e43b900000000000000003394d7505e4379cd01000000000000000000000000000000000000000000000001000000000000000000000000000000",
+             "14000000000000005500000000000000"},
+            {"0100000000000000040000000000000000000000000000000000000000000000",
+             "e33594d7505e43b900000000000000003394d7505e4379cd010000000000000000000000000000000000000000000000",
+             "13000000000000000000000000000000"},
+        };
+        bool edges = true, same = true;
+        for (const auto& e : kEdge) {
+            const std::string k = unhex(e.key), d = unhex(e.data);
+            uint8_t a[16], b[16];
+            crypto::poly1305(a, bytes(k), bytes(d), d.size());
+            crypto::poly1305For32Bits(b, bytes(k), bytes(d), d.size());
+            edges = edges && hexOf(a, 16) == e.tag && hexOf(b, 16) == e.tag;
+        }
+        check(edges, "Poly1305 : cas limites (RFC 8439, A.3), calcul du PC et de la 3DS");
+        for (size_t n = 0; n < 600; ++n) {
+            const std::string k = randomData(32, static_cast<unsigned>(n + 1)), d = randomData(n, static_cast<unsigned>(n + 700));
+            uint8_t a[16], b[16];
+            crypto::poly1305(a, bytes(k), bytes(d), d.size());
+            crypto::poly1305For32Bits(b, bytes(k), bytes(d), d.size());
+            same = same && std::memcmp(a, b, 16) == 0;
+        }
+        check(same, "Poly1305 : le calcul de la 3DS donne toujours celui du PC (600 messages)");
     }
     {
         const std::string akey = unhex("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f");
@@ -505,7 +549,7 @@ void skipSpaces(const std::string& t, size_t& i) {
 // Textes à traduire du code : tr("..."), trf("..."), trn("...", "..."), N_("...").
 std::map<std::string, std::string> sourceTexts(const fs::path& root) {
     std::map<std::string, std::string> found;  // texte -> premier fichier où il apparaît
-    for (const char* dir : {"core", "ui", "remote", "pc", "pc/gui", "switch/source"}) {
+    for (const char* dir : {"core", "ui", "remote", "compact", "pc", "pc/gui", "switch/source", "3ds/source"}) {
         std::error_code ec;
         for (const auto& entry : fs::directory_iterator(root / dir, ec)) {
             const fs::path& path = entry.path();
@@ -813,6 +857,71 @@ void testQr() {
     check(all, "QR : textes de 1 a 120 caracteres, tous relus");
 }
 
+// Noms et images des jeux 3DS (SMDH) et DS (bannière de la ROM), avec des fichiers inventés.
+void testDsMedia() {
+    std::cout << "Jeux 3DS et DS : noms et images" << std::endl;
+    std::vector<uint8_t> smdh(dsmedia::kSmdhSize, 0);
+    std::memcpy(smdh.data(), "SMDH", 4);
+    const auto title = [&smdh](size_t lang, size_t at, const std::string& text) {
+        const std::u16string wide = dsmedia::utf8ToUtf16(text);
+        for (size_t i = 0; i < wide.size(); ++i) {
+            smdh[8 + lang * 0x200 + at + i * 2] = static_cast<uint8_t>(wide[i] & 255);
+            smdh[8 + lang * 0x200 + at + i * 2 + 1] = static_cast<uint8_t>(wide[i] >> 8);
+        }
+    };
+    check(dsmedia::smdhName(smdh.data(), smdh.size(), 2).empty(), "SMDH sans nom : vide");
+    title(0, 0, "\xE3\x83\x9D\xE3\x82\xB1");
+    check(dsmedia::smdhName(smdh.data(), smdh.size(), 2) == "\xE3\x83\x9D\xE3\x82\xB1", "SMDH : japonais s'il n'y a rien d'autre");
+    title(1, 0, "Super\nGame  3D ");
+    check(dsmedia::smdhName(smdh.data(), smdh.size(), 2) == "Super Game 3D", "SMDH : anglais a defaut, sur une ligne");
+    title(2, 0x80, "Épopée");
+    check(dsmedia::smdhName(smdh.data(), smdh.size(), 2) == "Épopée" && dsmedia::smdhName(smdh.data(), smdh.size(), 99) == "Super Game 3D",
+          "SMDH : langue de la console, nom long si le court manque");
+    check(dsmedia::smdhName(smdh.data(), smdh.size() - 1, 1).empty(), "SMDH tronque : refuse");
+    // Pixel (9, 2) rouge, pixel (47, 47) bleu : tuiles de 8 x 8, rangs entrelacés.
+    const auto pixel = [&smdh](size_t index, uint16_t color) {
+        smdh[0x24C0 + index * 2] = static_cast<uint8_t>(color & 255);
+        smdh[0x24C0 + index * 2 + 1] = static_cast<uint8_t>(color >> 8);
+    };
+    pixel(64 + 9, 0xF800);  // tuile 1, x = 1, y = 2
+    pixel(35 * 64 + 63, 0x001F);
+    std::vector<uint16_t> tiled;
+    check(dsmedia::smdhIcon(smdh.data(), smdh.size(), tiled), "SMDH : image lue");
+    const std::vector<uint8_t> icon = dsmedia::iconToRgba(tiled, dsmedia::kSmdhIcon);
+    const auto at = [&icon](size_t x, size_t y) { return &icon[(y * 48 + x) * 4]; };
+    check(icon.size() == 48 * 48 * 4 && at(9, 2)[0] == 255 && at(9, 2)[2] == 0 && at(47, 47)[2] == 255 && at(0, 0)[0] == 0 && at(0, 0)[3] == 255,
+          "SMDH : pixels a leur place");
+    check(dsmedia::iconToRgba(tiled, 40).empty(), "image de mauvaise taille refusee");
+
+    std::string rom(0x2000, '\0');
+    const size_t banner = 0x1000;
+    rom[0x69] = 0x10;  // position de la bannière
+    rom[banner] = 1;
+    rom[banner + 0x220 + 5 * 2] = 0x1F;                      // couleur 5 : rouge
+    rom[banner + 0x20 + 32 * 5 + 3 * 4 + 1] = 0x50;          // tuile 5 (x 8..15, y 8..15), y = 3, x = 3
+    const auto readAt = [&rom](uint64_t offset, size_t n, void* out) {
+        if (offset + n > rom.size()) return false;
+        std::memcpy(out, rom.data() + offset, n);
+        return true;
+    };
+    std::vector<uint8_t> nds;
+    const bool read = dsmedia::ndsIcon(readAt, rom.size(), nds);
+    const auto ndsAt = [&nds](size_t x, size_t y) { return &nds[(y * 64 + x) * 4]; };
+    check(read && nds.size() == 64 * 64 * 4 && ndsAt(22, 22)[0] == 255 && ndsAt(23, 23)[3] == 255 && ndsAt(24, 22)[3] == 0 && ndsAt(0, 0)[3] == 0,
+          "ROM DS : image de la banniere, fond transparent");
+    rom[0x6B] = 0x7F;
+    check(!dsmedia::ndsIcon(readAt, rom.size(), nds), "ROM DS : banniere hors du fichier refusee");
+    const auto paths = dsmedia::ndsRomPaths("sdmc:/roms/nds/saves/Jeu (Europe).sav");
+    check(paths.size() == 6 && paths[0] == "sdmc:/roms/nds/Jeu (Europe).nds" && paths[3] == "sdmc:/roms/nds/saves/Jeu (Europe).nds" &&
+              dsmedia::ndsRomPaths("sdmc:/a.sav").size() == 3 && dsmedia::ndsRomPaths("sdmc:/a").empty(),
+          "ROM DS cherchee a cote de la save et dans le dossier parent");
+    const std::string mixed = "Pok\xC3\xA9mon \xF0\x9F\x8E\xAE \xE2\x98\x85";
+    const std::u16string wide = dsmedia::utf8ToUtf16(mixed);
+    const std::vector<uint16_t> units(wide.begin(), wide.end());
+    check(dsmedia::utf16ToUtf8(units.data(), units.size()) == mixed && dsmedia::utf8ToUtf16("\xC3").size() == 1,
+          "noms de fichiers : UTF-8 et UTF-16 dans les deux sens");
+}
+
 void testPng() {
     std::cout << "Images PNG" << std::endl;
     const int w = 64, h = 40;
@@ -846,6 +955,342 @@ void testPng() {
 }
 
 }  // namespace
+
+// Partie 3DS de l'app PC, en mode local : une fausse 3DS avec un jeu 3DS et des jeux DS, pendant que
+// la partie Switch tourne aussi.
+void testN3ds(const fs::path& work) {
+    std::cout << "3DS et DS (mode local)" << std::endl;
+    std::string err;
+    using Kind = agent::Location::Kind;
+    agent::Location loc;
+    check(agent::Location::fromArgs({"3ds", "0004000000ABCD00"}, loc, err) && loc.kind == Kind::Ctr &&
+              loc.console() == Console::N3ds && !loc.singleFile() &&
+              agent::Location::fromArgs({"nds", "sdmc:/roms//nds/saves/Jeu.sav"}, loc, err) && loc.kind == Kind::Nds &&
+              loc.path == "sdmc:/roms/nds/saves/Jeu.sav" && loc.singleFile(),
+          "emplacements 3DS (jeu) et DS (fichier .sav) reconnus");
+    check(!agent::Location::fromArgs({"3ds", "zz"}, loc, err) && !agent::Location::fromArgs({"nds", "sdmc:/roms/jeu.nds"}, loc, err) &&
+              !agent::Location::fromArgs({"nds", "sdmc:/../x.sav"}, loc, err) && !agent::Location::fromArgs({"nds", "sdmc:/roms/.sav"}, loc, err),
+          "emplacements 3DS et DS douteux refuses");
+    {
+        agent::Location card, digital;
+        check(agent::Location::fromArgs({"3ds", "0004000000ABCD00", "card"}, card, err) &&
+                  agent::Location::fromArgs({"3ds", "0004000000ABCD00"}, digital, err) && card.card && !digital.card &&
+                  card.key() != digital.key() && card.label() != digital.label() && card.toArgs().size() == 3 &&
+                  digital.toArgs().size() == 2 && !agent::Location::fromArgs({"3ds", "0004000000ABCD00", "sd"}, loc, err),
+              "cartouche et jeu installe : deux emplacements");
+        model::NewGame a, b;
+        model::setLocation(a, card);
+        a.name = "Aventure 3DS";
+        check(model::fromArgs(model::toArgs(a), b) && b.card && b.titleId == card.titleId && b.platform == Platform::Ctr,
+              "ajout d'une cartouche transmis au PC");
+        model::GameInfo c, d, e;
+        c.id = "a1";
+        model::setLocation(c, card);
+        d = c;
+        d.card = false;
+        const bool sent = model::fromRow(model::toRow(c), e) && e.card;
+        check(sent && model::fromRow(model::toRow(d), e) && !e.card && model::toRow(d).size() == 32,
+              "jeu en cartouche transmis a la console ; ligne des autres jeux inchangee");
+    }
+    check(agent::isNdsSaveName("A.SAV") && agent::isNdsSaveName("a.sav1") && !agent::isNdsSaveName("a.sav0") &&
+              !agent::isNdsSaveName("a.nds") && !agent::isNdsSaveName(".sav"),
+          "noms de fichiers de save DS");
+    err.clear();
+    {
+        const std::string before = tr("Receive from Switch");
+        std::string inside, after;
+        {
+            const i18n::ConsoleScope scope("3DS");
+            inside = tr("Receive from Switch");
+        }
+        after = tr("Receive from Switch");
+        check(before.find("Switch") != std::string::npos && inside == "Receive from 3DS" && after == before,
+              "textes : « Switch » devient « 3DS » dans la partie 3DS, et la seulement");
+    }
+
+    // --- La fausse 3DS
+    const fs::path root = work / "3ds";
+    const std::string tid = "0004000000ABCD00";
+    const fs::path ctrSave = root / "3ds" / tid / "save";
+    writeFile(root / "3ds" / tid / "name.txt", "Aventure 3DS");
+    writeFile(ctrSave / "main", randomData(90000, 70));
+    writeFile(ctrSave / "extra" / "photo.bin", randomData(3000, 71));
+    const fs::path sdSaves = root / "sd" / "roms" / "nds" / "saves";
+    writeFile(sdSaves / "Aventure DS.sav", randomData(65536, 72));
+    writeFile(sdSaves / "Voisin.sav", randomData(8192, 73));
+    const std::string sdNeighbour = dirHash(sdSaves);
+    pc::FakeBackend backend(root, Console::N3ds);
+
+    // --- Deux contrôleurs en même temps, chacun ses ports et ses données
+    pc::Controller sw, ds;
+    pc::ControllerOptions so;
+    so.localOnly = true;
+    so.ports = proto::Ports::fromBase(47945);
+    so.dataDir = work / "n3ds-data";
+    check(sw.start(so, err), "partie Switch demarree " + err);
+    pc::ControllerOptions dsOptions = so;
+    dsOptions.console = Console::N3ds;
+    dsOptions.ports = proto::Ports::fromBase(47950);
+    dsOptions.dataDir = so.dataDir / "3ds";
+    dsOptions.setLanguage = false;
+    check(ds.start(dsOptions, err), "partie 3DS demarree en meme temps " + err);
+    check(proto::Ports::forConsole(Console::Switch).tcp == proto::Ports().tcp &&
+              proto::Ports::forConsole(Console::N3ds).tcp != proto::Ports().tcp,
+          "ports de la 3DS a part ; ceux de la Switch n'ont pas change");
+
+    const secure::Identity me{secure::newId(), "3DS de test"};
+    const crypto::Key key = randomKey();
+    const std::string pcId = ds.identity().id;
+    if (auto request = ds.requestPairing(me.id, me.name, "127.0.0.1")) ds.finishPairing(request, true, key, "");
+    check(ds.pairedSwitches().size() == 1 && sw.pairedSwitches().empty() && sw.identity().id != pcId,
+          "association de la 3DS : inconnue de la partie Switch");
+    FakeSwitch fake(backend, dsOptions.ports, me, keyOf(pcId, key));
+    fake.start();
+    auto wait = [&](const std::function<bool()>& done) {
+        for (int i = 0; i < 1500; ++i) {
+            sw.tick();
+            ds.tick();
+            if (done()) return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        return false;
+    };
+    auto settle = [&] {
+        int calm = 0;
+        return wait([&] {
+            bool pending = ds.working();
+            for (const auto& g : ds.games()) pending = pending || g.pending > 0;
+            calm = pending ? 0 : calm + 1;
+            return calm >= 5;
+        });
+    };
+    auto game = [&](const std::string& id) {
+        for (const auto& g : ds.games()) {
+            if (g.id == id) return g;
+        }
+        return model::GameInfo();
+    };
+    check(wait([&] { return ds.online(); }) && !sw.online(), "la 3DS se connecte a la partie 3DS, pas a la partie Switch");
+
+    ui::Rows profiles, titles;
+    bool listed = false;
+    ds.listProfiles([&](bool ok, const std::string&, const ui::Rows& rows) {
+        if (ok) profiles = rows;
+        listed = true;
+    });
+    wait([&] { return listed; });
+    listed = false;
+    if (!profiles.empty()) {
+        ds.listTitles(profiles[0][0], [&](bool ok, const std::string&, const ui::Rows& rows) {
+            if (ok) titles = rows;
+            listed = true;
+        });
+        wait([&] { return listed; });
+    }
+    check(titles.size() == 1 && titles[0][0] == tid && titles[0][1] == "Aventure 3DS", "liste des jeux 3DS");
+
+    // --- Jeu 3DS : un dossier, comme celui d'un émulateur
+    model::NewGame ng;
+    ng.platform = Platform::Ctr;
+    ng.titleId = tid;
+    ng.titleName = "Aventure 3DS";
+    const fs::path ctrPc = work / "n3ds-pc" / "aventure";
+    ng.pcDir = pc::pathToUtf8(ctrPc);
+    const bool wrongConsole = sw.addGame(ng, err).empty() && err.find("another console") != std::string::npos;
+    check(wrongConsole, "jeu 3DS refuse par la partie Switch (" + err + ")");
+    err.clear();
+    const std::string ctr = ds.addGame(ng, err);
+    settle();
+    check(!ctr.empty() && game(ctr).name == "Aventure 3DS" && game(ctr).platform == Platform::Ctr &&
+              game(ctr).verdict == pc::Verdict::OnlySwitch,
+          "jeu 3DS ajoute : seulement sur la 3DS " + err);
+    ds.sync(ctr, model::SyncMode::Smart);
+    settle();
+    check(game(ctr).verdict == pc::Verdict::UpToDate && dirHash(ctrPc) == dirHash(ctrSave), "save 3DS recue sur le PC " + game(ctr).lastMessage);
+    writeFile(ctrPc / "main", randomData(90000, 74));
+    ds.check(ctr);
+    settle();
+    ds.sync(ctr, model::SyncMode::Smart);
+    settle();
+    check(game(ctr).verdict == pc::Verdict::UpToDate && dirHash(ctrPc) == dirHash(ctrSave) &&
+              countSubdirs(root / "backups" / ("3ds_" + tid)) == 1,
+          "save 3DS renvoyee du PC, copie de securite sur la 3DS");
+
+    // --- Jeu DS : un seul fichier, au milieu des saves des autres jeux
+    const fs::path dsDir = work / "n3ds-pc" / "ds";
+    const fs::path dsPc = dsDir / "Mon aventure.sav";  // nom différent sur le PC : sans importance
+    writeFile(dsDir / "Autre jeu.sav", "save d'un autre jeu");
+    writeFile(dsDir / "melonDS.exe", "un programme a cote");
+    model::NewGame nds;
+    nds.platform = Platform::Nds;
+    nds.name = "Aventure DS";
+    nds.sdPath = "sdmc:/roms/nds/saves/Aventure DS.sav";
+    nds.pcDir = pc::pathToUtf8(dsDir);
+    const bool folderRefused = ds.addGame(nds, err).empty() && err.find(".sav") != std::string::npos;
+    check(folderRefused, "jeu DS : un dossier du PC est refuse (" + err + ")");
+    err.clear();
+    nds.pcDir = pc::pathToUtf8(dsPc);
+    const std::string dsGame = ds.addGame(nds, err);
+    settle();
+    check(!dsGame.empty() && game(dsGame).verdict == pc::Verdict::OnlySwitch && game(dsGame).swFiles == 1,
+          "jeu DS ajoute : seulement sur la 3DS " + err);
+    ds.sync(dsGame, model::SyncMode::Smart);
+    settle();
+    auto text = [](const fs::path& file) {
+        std::ifstream in(file, std::ios::binary);
+        return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    };
+    const auto filesIn = [](const fs::path& dir) {
+        size_t n = 0;
+        std::error_code ec;
+        for (const auto& item : fs::directory_iterator(dir, ec)) n += item.exists() ? 1 : 0;
+        return n;
+    };
+    check(game(dsGame).verdict == pc::Verdict::UpToDate && text(dsPc) == randomData(65536, 72) &&
+              text(dsDir / "Autre jeu.sav") == "save d'un autre jeu" && filesIn(dsDir) == 3,
+          "save DS recue : son fichier seulement, les voisins ne bougent pas " + game(dsGame).lastMessage);
+    writeFile(sdSaves / "Aventure DS.sav", randomData(65536, 75));
+    ds.check(dsGame);
+    settle();
+    check(game(dsGame).verdict == pc::Verdict::SwitchNewer, "save DS changee sur la 3DS : vue");
+    ds.sync(dsGame, model::SyncMode::Smart);
+    settle();
+    std::error_code ec;
+    bool kept = false;
+    for (const auto& item : fs::recursive_directory_iterator(ds.backupDirFor(dsGame), ec)) {
+        kept = kept || (item.path().filename() == "Mon aventure.sav" && text(item.path()) == randomData(65536, 72));
+    }
+    check(text(dsPc) == randomData(65536, 75) && kept && filesIn(dsDir) == 3,
+          "nouvelle save DS recue, l'ancienne gardee en copie de securite sous son nom");
+    writeFile(dsPc, randomData(65536, 72));
+    ds.check(dsGame);
+    settle();
+    ds.sync(dsGame, model::SyncMode::Smart);
+    settle();
+    check(game(dsGame).verdict == pc::Verdict::UpToDate && dirHash(sdSaves) == sdNeighbour,
+          "save DS renvoyee du PC : meme nom sur la 3DS, saves voisines intactes");
+
+    // --- Refus : emplacement d'une autre console, save DS qui n'en est pas une
+    {
+        std::vector<Entry> tree(1);
+        tree[0].path = agent::kSingleFile;
+        tree[0].size = 10;
+        const bool good = agent::checkSingleFileTree(tree, err);
+        tree[0].path = "autre.sav";
+        const bool badName = !agent::checkSingleFileTree(tree, err);
+        tree[0].path = agent::kSingleFile;
+        tree[0].size = agent::kMaxSingleFile + 1;
+        const bool tooBig = !agent::checkSingleFileTree(tree, err);
+        tree[0].size = 10;
+        tree.push_back(tree[0]);
+        tree[1].path = "deux.sav";
+        check(good && badName && tooBig && !agent::checkSingleFileTree(tree, err) && !agent::checkSingleFileTree({}, err),
+              "save DS recue : un fichier, au bon nom, pas trop gros");
+    }
+    {
+        pc::PcPlace place;
+        err.clear();
+        const fs::path sdmc = work / "azahar" / "sdmc" / "Nintendo 3DS";
+        const std::string zeros(32, '0');
+        const fs::path titleDir = sdmc / zeros / zeros / "title" / "00040000" / "00abcd00";
+        fs::create_directories(titleDir / "data" / "00000001");
+        agent::Location ctrLoc;
+        ctrLoc.kind = Kind::Ctr;
+        ctrLoc.titleId = tid;
+        check(pc::checkPcPlace(pc::pathToUtf8(titleDir / "data" / "00000001"), ctrLoc, place, err),
+              "dossier de save d'un emulateur 3DS accepte " + err);
+        bool tooHigh = true;
+        for (const fs::path& dir : {titleDir, titleDir.parent_path(), sdmc, sdmc.parent_path(), sdmc.parent_path().parent_path()}) {
+            err.clear();
+            tooHigh = tooHigh && !pc::checkPcPlace(pc::pathToUtf8(dir), ctrLoc, place, err) &&
+                      err.find("3DS emulator") != std::string::npos;
+        }
+        check(tooHigh, "dossiers plus hauts de l'emulateur refuses : ils contiennent les jeux (" + err + ")");
+#ifdef _WIN32
+        agent::Location ndsLoc;
+        ndsLoc.kind = Kind::Nds;
+        ndsLoc.path = "sdmc:/a.sav";
+        check(!pc::checkPcPlace(pc::pathToUtf8(fs::path(_wgetenv(L"SystemRoot")) / "a.sav"), ndsLoc, place, err) &&
+                  !pc::checkPcPlace(pc::pathToUtf8(work / "a.exe"), ndsLoc, place, err),
+              "save DS : dossier du systeme et autre type de fichier refuses");
+#endif
+    }
+    // --- Le même jeu en cartouche : son propre emplacement, et le droit au même dossier du PC
+    {
+        const fs::path cardDir = root / "card" / tid;
+        writeFile(cardDir / "name.txt", "Aventure 3DS");
+        writeFile(cardDir / "save" / "main", randomData(30000, 80));
+        const std::string digitalBefore = dirHash(ctrSave);
+        titles.clear();
+        listed = false;
+        ds.listTitles(profiles.empty() ? "" : profiles[0][0], [&](bool ok, const std::string&, const ui::Rows& rows) {
+            if (ok) titles = rows;
+            listed = true;
+        });
+        wait([&] { return listed; });
+        check(titles.size() == 2 && titles[0].size() == 3 && titles[0][0] == tid && titles[0][2] == "card" && titles[1].size() == 2 &&
+                  titles[1][0] == tid,
+              "liste des jeux 3DS : la cartouche en premier, puis le meme jeu installe");
+        ng.card = true;
+        ng.pcDir = pc::pathToUtf8(work / "n3ds-pc" / "cartouche");
+        const std::string cart = ds.addGame(ng, err);
+        settle();
+        check(!cart.empty() && game(cart).card && !game(ctr).card && game(cart).verdict == pc::Verdict::OnlySwitch, "cartouche ajoutee " + err);
+        ds.sync(cart, model::SyncMode::Smart);
+        settle();
+        check(game(cart).verdict == pc::Verdict::UpToDate && dirHash(work / "n3ds-pc" / "cartouche") == dirHash(cardDir / "save") &&
+                  dirHash(ctrSave) == digitalBefore,
+              "save de la cartouche recue, celle du jeu installe intacte");
+        // Le dossier du PC de la cartouche est donné au jeu installé : sa save passe de l'une à l'autre.
+        check(ds.updateGame(ctr, "pc", {ng.pcDir}, err), "meme dossier du PC pour les deux versions " + err);
+        settle();
+        ds.sync(ctr, model::SyncMode::Push);
+        settle();
+        check(game(ctr).verdict == pc::Verdict::UpToDate && dirHash(ctrSave) == dirHash(cardDir / "save") && dirHash(ctrSave) != digitalBefore,
+              "save de la cartouche passee au jeu installe par le PC " + game(ctr).lastMessage);
+        check(ds.updateGame(ctr, "pc", {pc::pathToUtf8(ctrPc)}, err), "dossier d'origine remis " + err);
+        settle();
+        ds.sync(ctr, model::SyncMode::Push);
+        settle();
+        check(dirHash(ctrSave) == digitalBefore && dirHash(cardDir / "save") == dirHash(work / "n3ds-pc" / "cartouche"),
+              "save du jeu installe remise, la cartouche n'a pas bouge");
+        // Cartouche retirée
+        const std::string cardBefore = dirHash(cardDir / "save");
+        writeFile(cardDir / "absent", "");
+        writeFile(work / "n3ds-pc" / "cartouche" / "main", randomData(30000, 81));
+        ds.check(cart);
+        settle();
+        check(game(cart).verdict == pc::Verdict::Busy, "cartouche retiree : le jeu reste, en attente");
+        ds.sync(cart, model::SyncMode::Push);
+        settle();
+        check(!game(cart).lastOk && game(cart).lastMessage.find("cartridge") != std::string::npos && dirHash(cardDir / "save") == cardBefore &&
+                  dirHash(ctrSave) == digitalBefore,
+              "envoi refuse sans la cartouche (" + game(cart).lastMessage + ")");
+        ds.removeGame(cart);
+        settle();
+        check(ds.games().size() == 2 && dirHash(cardDir / "save") == cardBefore, "jeu en cartouche retire de la liste, sa save reste");
+        ng.card = false;
+    }
+    writeFile(root / "3ds" / tid / "busy", "");
+    writeFile(ctrPc / "main", randomData(90000, 76));
+    ds.check(ctr);
+    settle();
+    ds.sync(ctr, model::SyncMode::Push);
+    settle();
+    check(!game(ctr).lastOk && dirHash(ctrPc) != dirHash(ctrSave), "jeu 3DS ouvert : envoi refuse");
+
+    // --- Relecture de la liste 3DS
+    fake.stop();
+    ds.stop();
+    sw.stop();
+    err.clear();
+    pc::Config saved;
+    check(saved.load(dsOptions.dataDir / "config.ini", err) && saved.games.size() == 2 && saved.games[0].loc.kind == Kind::Ctr &&
+              saved.games[0].loc.titleId == tid && saved.games[1].loc.kind == Kind::Nds && saved.games[1].loc.path == nds.sdPath,
+          "jeux 3DS et DS enregistres puis relus " + err);
+    pc::Config swSaved;
+    check(swSaved.load(so.dataDir / "config.ini", err) && swSaved.games.empty(), "liste de la Switch a part : vide");
+}
 
 int main(int argc, char** argv) {
     pc::setupConsole();
@@ -896,6 +1341,7 @@ int main(int argc, char** argv) {
     testI18n();
     testQr();
     testPng();
+    testDsMedia();
     testChannel(47935);
     testSpeed(47936);
     {
@@ -1005,7 +1451,7 @@ int main(int argc, char** argv) {
     auto state = [&](const pc::GameConfig& g) {
         pc::GameState st;
         std::string e;
-        st.pcKnown = pc::describePc(g.pcDir, st.pc, e);
+        st.pcKnown = pc::describePc(g.pcDir, g.loc, st.pc, e);
         const Result d = describe(g);
         st.swKnown = d.ok;
         st.sw = d.info;
@@ -1669,6 +2115,7 @@ int main(int argc, char** argv) {
     engine.stop();
 
     // --- Mode Google Drive, avec un faux Google (sans Internet).
+    testN3ds(work);
     selftest::testCloud(work / "cloud", 47970, check);
 
     net::cleanup();

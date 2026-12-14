@@ -32,6 +32,16 @@ private:
     DirReader reader_;
 };
 
+// Save d'un jeu DS : un fichier .sav.
+class ReadFile : public agent::ReadHandle {
+public:
+    explicit ReadFile(fs::path file) : reader_(std::move(file)) {}
+    TreeReader& reader() override { return reader_; }
+
+private:
+    SingleFileReader reader_;
+};
+
 class Write : public agent::WriteHandle {
 public:
     Write(FakeBackend& backend, Location loc, fs::path tmp)
@@ -55,6 +65,11 @@ public:
         }
         const fs::path target = backend_.pathOf(loc_);
         std::error_code ec;
+        fs::path source = tmp_;
+        if (loc_.singleFile()) {  // seul ce fichier est remplacé, pas ses voisins
+            if (!agent::checkSingleFileTree(entries, err)) return false;
+            source = tmp_ / agent::kSingleFile;
+        }
         const bool had = fs::exists(target, ec);
         fs::path backup;
         const fs::path keyDir = backend_.root() / "backups" / loc_.key();
@@ -71,7 +86,7 @@ public:
         } else {
             fs::create_directories(target.parent_path(), ec);
         }
-        fs::rename(tmp_, target, ec);
+        fs::rename(source, target, ec);
         if (ec) {
             err = trf("Unable to install the new save data in {0}", ec.message());
             std::error_code back;
@@ -81,7 +96,7 @@ public:
         if (had) {
             std::vector<fs::path> copies;
             for (const auto& item : fs::directory_iterator(keyDir, ec)) {
-                if (item.is_directory()) copies.push_back(item.path());
+                if (item.is_directory() || loc_.singleFile()) copies.push_back(item.path());
             }
             std::sort(copies.begin(), copies.end());
             for (size_t i = 0; i + kBackupsToKeep < copies.size(); ++i) fs::remove_all(copies[i], ec);
@@ -107,26 +122,46 @@ fs::path FakeBackend::sdPath(const std::string& sdmcPath) const {
 }
 
 fs::path FakeBackend::pathOf(const Location& loc) const {
-    if (loc.kind == Location::Kind::Sd) return sdPath(loc.path);
-    return root_ / "official" / loc.titleId / loc.userId;
+    switch (loc.kind) {
+        case Location::Kind::Official: return titlesDir() / loc.titleId / loc.userId;
+        case Location::Kind::Ctr: return (loc.card ? root_ / "card" : titlesDir()) / loc.titleId / "save";
+        case Location::Kind::Sd:
+        case Location::Kind::Nds: break;
+    }
+    return sdPath(loc.path);
 }
 
 Response FakeBackend::listProfiles() {
     Response r = Response::success();
-    r.rows.push_back({kUserId, "Joueur test"});
+    // 3DS : pas de profils, une seule ligne.
+    if (console_ == Console::N3ds) r.rows.push_back({std::string(32, '0'), "3DS"});
+    else r.rows.push_back({kUserId, "Joueur test"});
     return r;
 }
 
 Response FakeBackend::listTitles(const std::string& userId) {
     Response r = Response::success();
     std::error_code ec;
-    for (const auto& item : fs::directory_iterator(root_ / "official", ec)) {
-        if (!item.is_directory() || !fs::is_directory(item.path() / userId, ec)) continue;
+    const std::string saves = console_ == Console::N3ds ? "save" : userId;
+    for (const auto& item : fs::directory_iterator(titlesDir(), ec)) {
+        if (!item.is_directory() || !fs::is_directory(item.path() / saves, ec)) continue;
         const std::string id = pathToUtf8(item.path().filename());
         std::string name = readSmallFile(item.path() / "name.txt");
         r.rows.push_back({id, name.empty() ? id : name});
     }
+    if (const std::string id = cartridge(); !id.empty() && fs::is_directory(root_ / "card" / id / "save", ec)) {
+        const std::string name = readSmallFile(root_ / "card" / id / "name.txt");
+        r.rows.insert(r.rows.begin(), {id, name.empty() ? id : name, "card"});
+    }
     return r;
+}
+
+std::string FakeBackend::cartridge() const {
+    std::error_code ec;
+    for (const auto& item : fs::directory_iterator(root_ / "card", ec)) {
+        if (item.is_directory() && !fs::exists(item.path() / "absent", ec)) return pathToUtf8(item.path().filename());
+    }
+    return "";
 }
 
 Response FakeBackend::listDir(const std::string& path) {
@@ -150,8 +185,19 @@ Response FakeBackend::listDir(const std::string& path) {
 
 std::unique_ptr<agent::ReadHandle> FakeBackend::openRead(const Location& loc, bool& missing, std::string& err) {
     missing = false;
+    if (loc.card && isBusy(loc)) {
+        err = agent::busyText(loc);
+        return nullptr;
+    }
     const fs::path dir = pathOf(loc);
     std::error_code ec;
+    if (loc.singleFile()) {
+        auto handle = std::make_unique<ReadFile>(dir);
+        if (!handle->reader().list(handle->entries, err)) return nullptr;
+        missing = handle->entries.empty();
+        if (missing) return nullptr;
+        return handle;
+    }
     if (!fs::is_directory(dir, ec)) {
         missing = !fs::exists(dir, ec);
         if (!missing) err = trf("This is a file, not a folder: {0}", loc.label());
@@ -165,11 +211,11 @@ std::unique_ptr<agent::ReadHandle> FakeBackend::openRead(const Location& loc, bo
 std::unique_ptr<agent::WriteHandle> FakeBackend::openWrite(const Location& loc, std::string& err) {
     std::error_code ec;
     const fs::path target = pathOf(loc);
-    if (loc.kind == Location::Kind::Official && !fs::is_directory(target, ec)) {
+    if (!loc.titleId.empty() && !fs::is_directory(target, ec)) {
         err = tr("No save data yet for this game and user: start the game once on the Switch");
         return nullptr;
     }
-    if (fs::exists(target, ec) && !fs::is_directory(target, ec)) {
+    if (!loc.singleFile() && fs::exists(target, ec) && !fs::is_directory(target, ec)) {
         err = trf("A file already has this name: {0}", loc.label());
         return nullptr;
     }
@@ -184,9 +230,10 @@ std::unique_ptr<agent::WriteHandle> FakeBackend::openWrite(const Location& loc, 
 }
 
 bool FakeBackend::isBusy(const Location& loc) {
-    if (loc.kind != Location::Kind::Official) return false;
+    if (loc.titleId.empty()) return false;
+    if (loc.card) return cartridge() != loc.titleId;
     std::error_code ec;
-    return fs::exists(root_ / "official" / loc.titleId / "busy", ec);
+    return fs::exists(titlesDir() / loc.titleId / "busy", ec);
 }
 
 }  // namespace sb::pc
@@ -197,8 +244,8 @@ namespace sb::pc {
 Response FakeBackend::listApps() {
     std::vector<proto::Row> rows;
     std::error_code ec;
-    for (const char* folder : {"official", "apps"}) {
-        for (const auto& item : fs::directory_iterator(root_ / folder, ec)) {
+    for (const fs::path& folder : {titlesDir(), root_ / "apps"}) {
+        for (const auto& item : fs::directory_iterator(folder, ec)) {
             if (!item.is_directory()) continue;
             const std::string id = pathToUtf8(item.path().filename());
             const std::string name = readSmallFile(item.path() / "name.txt");
@@ -214,14 +261,18 @@ Response FakeBackend::listApps() {
 bool FakeBackend::readIcon(const std::string& kind, const std::string& arg, std::string& jpeg, std::string& err) {
     std::error_code ec;
     if (kind == "title") {
-        for (const char* folder : {"official", "apps"}) {
-            const fs::path file = root_ / folder / arg / "icon.jpg";
+        for (const fs::path& folder : {titlesDir(), root_ / "apps"}) {
+            const fs::path file = folder / arg / "icon.jpg";
             if (fs::is_regular_file(file, ec)) {
                 std::ifstream in(file, std::ios::binary);
                 jpeg.assign((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
                 return !jpeg.empty();
             }
         }
+        err = tr("No icon for this game");
+        return false;
+    }
+    if (kind == "nds") {  // la vraie 3DS lit l'image dans la ROM
         err = tr("No icon for this game");
         return false;
     }

@@ -12,6 +12,7 @@
 
 #include "agent.hpp"
 #include "model.hpp"
+#include "platform.hpp"
 
 namespace sb::cloud {
 
@@ -21,12 +22,12 @@ constexpr size_t kMaxListGames = 500;
 struct ListGame {
     std::string id;                   // identifiant dans cette liste (16 caractères hexadécimaux)
     std::string name;
-    agent::Location loc;              // emplacement de la save sur la Switch : identité du jeu sur le Drive
-    std::string titleName, userName;  // jeu officiel : noms donnés par la Switch
-    std::string pcDir;                // PC : dossier de la save sur ce PC (UTF-8) ; Switch : vide
+    agent::Location loc;              // emplacement de la save sur la console : identité du jeu sur le Drive
+    std::string titleName, userName;  // jeu officiel ou 3DS : noms donnés par la console
+    std::string pcDir;                // PC : dossier (ou fichier .sav) de la save sur ce PC (UTF-8) ; console : vide
     std::string hash;                 // référence : dernière save identique ici et sur le Drive
     std::string sync;                 // date de la dernière copie ("jj/mm/aaaa hh:mm")
-    std::string from;                 // origine de cette copie : "pc" ou "switch" (cet appareil), "drive", ""
+    std::string from;                 // origine de cette copie : "pc", "switch" ou "3ds" (cet appareil), "drive", ""
     int backupsKeep = -1;             // copies propres à ce jeu (-1 : réglage général)
     std::string icon;                 // PC : version (8 chiffres hexadécimaux) de son image déjà mise sur le Drive
     // Switch : d'où vient l'image faite ici ("" : automatique, "auto-none" : rien trouvé,
@@ -35,10 +36,21 @@ struct ListGame {
     bool iconSend = false;            // Switch : image choisie ici, à mettre sur le Drive (remplace la sienne)
 };
 
-struct GameList {
+struct ListOptions {
     bool confirmOverwrite = true;  // demander avant de remplacer une save
     bool autoCheck = true;         // vérifier les jeux à l'ouverture du mode Google Drive
+    bool operator==(const ListOptions& o) const {
+        return confirmOverwrite == o.confirmOverwrite && autoCheck == o.autoCheck;
+    }
+    bool operator!=(const ListOptions& o) const { return !(*this == o); }
+};
+
+struct GameList {
+    ListOptions options;      // une console : les siens ; PC : partie Switch
+    ListOptions optionsN3ds;  // PC : partie 3DS / DS
     std::vector<ListGame> games;
+    ListOptions& optionsFor(Console c) { return c == Console::N3ds ? optionsN3ds : options; }
+    const ListOptions& optionsFor(Console c) const { return c == Console::N3ds ? optionsN3ds : options; }
 
     ListGame* find(const std::string& id);
     const ListGame* find(const std::string& id) const;

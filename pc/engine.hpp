@@ -93,6 +93,7 @@ public:
 
     // Avant start() : sans clé d'association, aucune Switch n'est acceptée.
     void setSecurity(EngineSecurity security) { security_ = std::move(security); }
+    void setConsoleName(const char* name) { consoleName_ = name; }  // dans les textes de ses threads (littéral)
     void setPcName(const std::string& name);
     std::string pcName() const;  // n'importe quel thread
     void post(const std::string& label, Job job);
@@ -122,6 +123,7 @@ private:
 
     std::string bindIp_;
     proto::Ports ports_;
+    const char* consoleName_ = nullptr;
     net::TcpServer server_;
     std::unique_ptr<net::TcpStream> conn_;  // modifié seulement par le thread réseau, sous mutex_
 

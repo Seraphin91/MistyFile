@@ -5,6 +5,8 @@
 #include <cstdio>
 #include <cstdlib>
 
+#include "i18n.hpp"
+
 namespace sb::model {
 namespace {
 
@@ -41,7 +43,8 @@ bool parseMode(const std::string& text, SyncMode& mode) {
 }
 
 proto::Row toRow(const GameInfo& g) {
-    return {g.id,
+    proto::Row row = {
+            g.id,
             g.name,
             b(g.official),
             g.sdPath,
@@ -72,6 +75,9 @@ proto::Row toRow(const GameInfo& g) {
             g.lastFrom,
             "",
             std::to_string(g.backupsKeep)};
+    if (g.platform != Platform::Switch) row.push_back(platformKey(g.platform));  // Switch : ligne des versions 1.0
+    if (g.card) row.push_back("card");
+    return row;
 }
 
 bool fromRow(const proto::Row& r, GameInfo& g) {
@@ -109,7 +115,18 @@ bool fromRow(const proto::Row& r, GameInfo& g) {
     g.lastFrom = r[28];
     // Absent avant la 0.5.1 (et dans les états gardés hors ligne) : réglage général.
     if (r.size() > 30 && !r[30].empty()) g.backupsKeep = std::clamp(i32(r[30]), -1, 100);
+    if (r.size() > 31 && !platformFromKey(r[31], g.platform)) return false;
+    g.card = g.platform == Platform::Ctr && r.size() > 32 && r[32] == "card";
     return true;
+}
+
+void setLocation(GameInfo& g, const agent::Location& loc) {
+    g.platform = loc.platform();
+    g.official = loc.kind == agent::Location::Kind::Official;
+    g.sdPath = loc.path;
+    g.titleId = loc.titleId;
+    g.userId = loc.userId;
+    g.card = loc.card;
 }
 
 proto::Row toRow(const Status& s) {
@@ -154,7 +171,42 @@ bool fromRow(const proto::Row& r, Settings& s) {
 }
 
 std::vector<std::string> toArgs(const NewGame& g) {
-    return {b(g.official), g.name, g.sdPath, g.titleId, g.userId, g.titleName, g.userName, g.pcDir};
+    std::vector<std::string> a = {b(g.official), g.name,      g.sdPath,   g.titleId,
+                                  g.userId,      g.titleName, g.userName, g.pcDir};
+    if (g.platform != Platform::Switch) a.push_back(platformKey(g.platform));
+    if (g.card) a.push_back("card");
+    return a;
+}
+
+void setLocation(NewGame& g, const agent::Location& loc) {
+    g.platform = loc.platform();
+    g.official = loc.kind == agent::Location::Kind::Official;
+    g.sdPath = loc.path;
+    g.titleId = loc.titleId;
+    g.userId = loc.userId;
+    g.card = loc.card;
+}
+
+bool locationOf(const NewGame& g, agent::Location& loc, std::string& err) {
+    // Espaces autour d'un chemin tapé à la main.
+    const size_t first = g.sdPath.find_first_not_of(" \t\r\n");
+    const std::string path =
+        first == std::string::npos ? "" : g.sdPath.substr(first, g.sdPath.find_last_not_of(" \t\r\n") - first + 1);
+    switch (g.platform) {
+        case Platform::Ctr:
+            if (agent::Location::fromArgs({"3ds", g.titleId}, loc, err)) {
+                loc.card = g.card;
+                return true;
+            }
+            err = tr("Choose the game on the Switch.");
+            return false;
+        case Platform::Nds: return agent::Location::fromArgs({"nds", path}, loc, err);
+        case Platform::Switch: break;
+    }
+    if (!g.official) return agent::Location::fromArgs({"sd", path}, loc, err);
+    if (agent::Location::fromArgs({"official", g.titleId, g.userId}, loc, err)) return true;
+    err = tr("Choose the game and user on the Switch.");
+    return false;
 }
 
 bool fromArgs(const std::vector<std::string>& a, NewGame& g) {
@@ -168,6 +220,8 @@ bool fromArgs(const std::vector<std::string>& a, NewGame& g) {
     g.titleName = a[5];
     g.userName = a[6];
     g.pcDir = a[7];
+    if (a.size() > 8 && !platformFromKey(a[8], g.platform)) return false;
+    g.card = g.platform == Platform::Ctr && a.size() > 9 && a[9] == "card";
     return true;
 }
 

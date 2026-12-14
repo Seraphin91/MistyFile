@@ -26,19 +26,11 @@ std::string narrow(const std::wstring& wide) {
     return out;
 }
 
-std::string pickFolder(HWND owner, const std::string& initialUtf8, const std::string& title) {
-    std::string result;
-    IFileOpenDialog* dialog = nullptr;
-    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog)))) {
-        return result;
-    }
-    DWORD options = 0;
-    dialog->GetOptions(&options);
-    dialog->SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
-    dialog->SetTitle(widen(title).c_str());
+namespace {
 
-    // Ouvre sur le dossier actuel (ou son parent le plus proche qui existe).
-    std::wstring start = widen(initialUtf8);
+// Ouvre la fenêtre sur ce dossier (ou son parent le plus proche qui existe).
+void startIn(IFileDialog* dialog, const std::string& pathUtf8) {
+    std::wstring start = widen(pathUtf8);
     while (!start.empty()) {
         const DWORD attrs = GetFileAttributesW(start.c_str());
         if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY)) break;
@@ -52,7 +44,11 @@ std::string pickFolder(HWND owner, const std::string& initialUtf8, const std::st
             folder->Release();
         }
     }
+}
 
+// Montre la fenêtre et renvoie le chemin choisi ("" : annulé).
+std::string showDialog(IFileDialog* dialog, HWND owner) {
+    std::string result;
     if (SUCCEEDED(dialog->Show(owner))) {
         IShellItem* item = nullptr;
         if (SUCCEEDED(dialog->GetResult(&item))) {
@@ -64,16 +60,50 @@ std::string pickFolder(HWND owner, const std::string& initialUtf8, const std::st
             item->Release();
         }
     }
+    return result;
+}
+
+}  // namespace
+
+std::string pickFolder(HWND owner, const std::string& initialUtf8, const std::string& title) {
+    IFileOpenDialog* dialog = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog)))) return "";
+    DWORD options = 0;
+    dialog->GetOptions(&options);
+    dialog->SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
+    dialog->SetTitle(widen(title).c_str());
+    startIn(dialog, initialUtf8);
+    const std::string result = showDialog(dialog, owner);
+    dialog->Release();
+    return result;
+}
+
+std::string pickSaveFile(HWND owner, const std::string& initialUtf8, const std::string& suggestion,
+                         const std::string& title) {
+    IFileSaveDialog* dialog = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_FileSaveDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog)))) return "";
+    DWORD options = 0;
+    dialog->GetOptions(&options);
+    // Pas de « Remplacer ce fichier ? » : rien n'est écrit maintenant, et la copie demandera.
+    dialog->SetOptions((options & ~static_cast<DWORD>(FOS_OVERWRITEPROMPT)) | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
+    dialog->SetTitle(widen(title).c_str());
+    dialog->SetOkButtonLabel(widen(tr("Choose")).c_str());
+    const std::wstring saves = widen(tr("DS save files"));
+    const COMDLG_FILTERSPEC filters[] = {{saves.c_str(), L"*.sav"}};
+    dialog->SetFileTypes(1, filters);
+    dialog->SetDefaultExtension(L"sav");
+    const size_t slash = initialUtf8.find_last_of("\\/");
+    const std::string current = slash == std::string::npos ? initialUtf8 : initialUtf8.substr(slash + 1);
+    dialog->SetFileName(widen(!current.empty() ? current : suggestion.empty() ? "" : suggestion + ".sav").c_str());
+    startIn(dialog, initialUtf8);
+    const std::string result = showDialog(dialog, owner);
     dialog->Release();
     return result;
 }
 
 std::string pickImageFile(HWND owner) {
-    std::string result;
     IFileOpenDialog* dialog = nullptr;
-    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog)))) {
-        return result;
-    }
+    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog)))) return "";
     DWORD options = 0;
     dialog->GetOptions(&options);
     dialog->SetOptions(options | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST);
@@ -82,17 +112,7 @@ std::string pickImageFile(HWND owner) {
     const COMDLG_FILTERSPEC filters[] = {{images.c_str(), L"*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tif;*.tiff;*.ico"},
                                          {all.c_str(), L"*.*"}};
     dialog->SetFileTypes(2, filters);
-    if (SUCCEEDED(dialog->Show(owner))) {
-        IShellItem* item = nullptr;
-        if (SUCCEEDED(dialog->GetResult(&item))) {
-            PWSTR path = nullptr;
-            if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path))) {
-                result = narrow(path);
-                CoTaskMemFree(path);
-            }
-            item->Release();
-        }
-    }
+    const std::string result = showDialog(dialog, owner);
     dialog->Release();
     return result;
 }

@@ -24,50 +24,19 @@
 #include <vector>
 
 #include "agent.hpp"
+#include "console_host.hpp"
 #include "drive_model.hpp"
 #include "net.hpp"
 #include "home.hpp"
+#include "pc_link.hpp"
 #include "remote_model.hpp"
 #include "screens.hpp"
 #include "secure.hpp"
 
 namespace sb::remote {
 
-// Ce que la console (ou le test) fournit.
-class SwitchHost : public ui::Platform {
-public:
-    virtual agent::Backend& backend() = 0;
-    virtual std::string deviceName() = 0;
-    // Petits fichiers de l'app (dernière IP, identité de la console, PC associés).
-    virtual std::string loadText(const std::string& name) = 0;
-    virtual bool saveText(const std::string& name, const std::string& text) = 0;
-    virtual bool removeFile(const std::string& name) {
-        (void)name;
-        return false;
-    }
-    // Adresses où chercher le PC (diffusion générale et diffusion du réseau local).
-    virtual std::vector<std::string> broadcastTargets() = 0;
-    // Clavier numérique pour l'adresse IP ; false si annulé.
-    virtual bool askIp(const std::string& initial, std::string& out) = 0;
-    // Clavier numérique pour le code d'association affiché sur le PC ; false si annulé.
-    virtual bool askCode(const std::string& header, const std::string& guide, std::string& out) = 0;
-    // Dessine une image complète (pendant les transferts, qui bloquent la boucle principale).
-    virtual void renderFrame() = 0;
-    virtual void setKeepAwake(bool on) { (void)on; }
-    // Copies de sécurité gardées par jeu sur la Switch (0 : aucune).
-    virtual void setBackupsToKeep(int n) { (void)n; }
-    // Jeux qui ont leur propre nombre de copies : emplacement (Location::key()) -> nombre.
-    virtual void setGameBackups(const std::map<std::string, int>& byLocation) { (void)byLocation; }
-    // Dossier des fichiers de passage du mode Google Drive (zips), qui existe et ne contient
-    // que les nôtres ; "" : indisponible.
-    virtual std::string tempDir() { return ""; }
-    // Secret propre à la console (jamais écrit sur la carte SD), pour chiffrer le compte Google ;
-    // false : indisponible (le compte n'est alors pas gardé).
-    virtual bool deviceSecret(std::string& out) {
-        (void)out;
-        return false;
-    }
-};
+// Ce que la console (ou le test) fournit : voir ConsoleHost, et les images pour Dear ImGui.
+class SwitchHost : public ui::Platform, public ConsoleHost {};
 
 struct SwitchAppOptions {
     proto::Ports ports;
@@ -79,14 +48,6 @@ struct SwitchAppOptions {
     bool home = true;         // accueil au lancement (choix du mode) ; false : mode local direct (tests)
     std::shared_ptr<http::Client> http;  // HTTPS du mode Google Drive (console : service TLS ; tests : faux Google)
     google::ClientId googleClient;       // vide : celui compilé dans l'app (google_client.txt)
-};
-
-// PC associé à cette Switch.
-struct KnownPc {
-    std::string id;
-    std::string name;
-    std::string ip;
-    crypto::Key key{};
 };
 
 class SwitchApp {
@@ -143,30 +104,11 @@ public:
 private:
     enum class View { Home, Local, Cloud };
 
-    // Une tentative de connexion, préparée sur le thread principal et faite dans un autre.
-    struct Plan {
-        std::vector<std::string> ips;  // essayées dans l'ordre
-        bool discover = false;         // puis recherche sur le réseau
-        bool allowPairing = false;     // PC inconnu : on demande un code (sinon : échec)
-        bool manual = false;           // demandée par l'utilisateur
-    };
-    struct Outcome {
-        enum class Kind { Connected, NeedCode, Forgotten, Failed } kind = Kind::Failed;
-        std::unique_ptr<net::TcpStream> agent, control;
-        std::unique_ptr<secure::Pairing> pairing;
-        secure::Identity server;
-        std::string ip, error;
-        std::vector<std::string> log;
-    };
-    struct Snapshot {  // copie pour le thread de connexion
-        secure::Identity me;
-        std::vector<KnownPc> pcs;
-        SwitchAppOptions options;
-        std::vector<std::string> broadcast;
-        ~Snapshot();
-    };
+    using Plan = link::Plan;
+    using Outcome = link::Outcome;
+    using Snapshot = link::Snapshot;
 
-    static Outcome attempt(const Plan& plan, const Snapshot& snap);
+    link::Options linkOptions() const { return {options_.ports, options_.connectTimeoutMs, options_.discoveryMs}; }
     void launch(const Plan& plan);
     void handle(Outcome outcome, const Plan& plan);
     void enterCode(Outcome& outcome);

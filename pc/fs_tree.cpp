@@ -2,6 +2,7 @@
 
 #include <cctype>
 
+#include "agent.hpp"
 #include "i18n.hpp"
 
 #ifdef _WIN32
@@ -129,6 +130,46 @@ void DirReader::closeFile() {
     in_.clear();
 }
 
+// ---------------------------------------------------------------- SingleFileReader
+
+bool SingleFileReader::list(std::vector<Entry>& out, std::string& err) {
+    out.clear();
+    std::error_code ec;
+    if (!fs::exists(file_, ec)) return true;
+    if (!fs::is_regular_file(file_, ec)) {
+        err = trf("This is not a file: {0}", pathToUtf8(file_));
+        return false;
+    }
+    Entry e;
+    e.path = agent::kSingleFile;
+    e.size = fs::file_size(file_, ec);
+    if (ec) {
+        err = trf("Unable to read: {0}", pathToUtf8(file_) + " (" + ec.message() + ")");
+        return false;
+    }
+    if (e.size == 0) return true;  // fichier vide (créé par un émulateur) : pas de save
+    out.push_back(std::move(e));
+    return true;
+}
+
+bool SingleFileReader::openFile(const std::string& path) {
+    closeFile();
+    if (path != agent::kSingleFile) return false;
+    in_.open(file_, std::ios::binary);
+    return in_.is_open();
+}
+
+long long SingleFileReader::read(void* buf, size_t len) {
+    in_.read(static_cast<char*>(buf), static_cast<std::streamsize>(len));
+    const std::streamsize n = in_.gcount();
+    return n == 0 && in_.bad() ? -1 : static_cast<long long>(n);
+}
+
+void SingleFileReader::closeFile() {
+    if (in_.is_open()) in_.close();
+    in_.clear();
+}
+
 // ---------------------------------------------------------------- DirWriter
 
 bool DirWriter::makeDir(const std::string& path) {
@@ -208,6 +249,14 @@ bool swapDirectories(const fs::path& dir, const fs::path& incoming, std::string&
     }
     if (hadOld) fs::remove_all(old, ec);
     return true;
+}
+
+bool replaceFile(const fs::path& file, const fs::path& incoming, std::string& err) {
+    std::error_code ec;
+    fs::rename(incoming, file, ec);  // remplace l'ancien fichier d'un coup
+    if (!ec) return true;
+    err = trf("Unable to replace the file (is a program using it?): {0}", ec.message());
+    return false;
 }
 
 }  // namespace sb::pc

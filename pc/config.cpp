@@ -29,9 +29,13 @@ std::string oneLine(std::string text) {
 void applyGameKey(GameConfig& g, const std::string& key, const std::string& value) {
     if (key == "id") g.id = value;
     else if (key == "name") g.name = value;
-    else if (key == "kind") g.loc.kind = value == "official" ? agent::Location::Kind::Official : agent::Location::Kind::Sd;
+    else if (key == "kind") {
+        using Kind = agent::Location::Kind;
+        g.loc.kind = value == "official" ? Kind::Official : value == "3ds" ? Kind::Ctr : value == "nds" ? Kind::Nds : Kind::Sd;
+    }
     else if (key == "switch_path") g.loc.path = value;
     else if (key == "title_id") g.loc.titleId = value;
+    else if (key == "card") g.loc.card = value == "1";
     else if (key == "user_id") g.loc.userId = value;
     else if (key == "title_name") g.titleName = value;
     else if (key == "user_name") g.userName = value;
@@ -51,14 +55,12 @@ void applyAppKey(AppSettings& a, const std::string& key, const std::string& valu
     else if (key == "text_scale") a.textScale = std::clamp(static_cast<float>(std::atof(value.c_str())), 0.8f, 1.6f);
     else if (key == "language") a.language = i18n::normalize(value);
     else if (key == "home_mode") a.homeMode = value == "cloud" ? "cloud" : "local";
+    else if (key == "home_console") a.homeConsole = consoleFromKey(value);
 }
 
 }  // namespace
 
-bool GameConfig::switchConfigured() const {
-    if (loc.kind == agent::Location::Kind::Official) return !loc.titleId.empty() && !loc.userId.empty();
-    return !loc.path.empty();
-}
+bool GameConfig::switchConfigured() const { return loc.complete(); }
 
 GameConfig* Config::find(const std::string& id) {
     for (auto& g : games) {
@@ -114,13 +116,15 @@ bool Config::save(const fs::path& file, std::string& err) const {
     out << "text_scale=" << app.textScale << "\n";
     out << "language=" << app.language << "\n";
     out << "home_mode=" << app.homeMode << "\n";
+    out << "home_console=" << consoleKey(app.homeConsole) << "\n";
     for (const auto& g : games) {
         out << "\n[game]\n";
         out << "id=" << g.id << "\n";
         out << "name=" << oneLine(g.name) << "\n";
-        out << "kind=" << (g.loc.kind == agent::Location::Kind::Official ? "official" : "sd") << "\n";
+        out << "kind=" << g.loc.toArgs()[0] << "\n";  // "official", "sd", "3ds" ou "nds"
         out << "switch_path=" << oneLine(g.loc.path) << "\n";
         out << "title_id=" << g.loc.titleId << "\n";
+        if (g.loc.card) out << "card=1\n";
         out << "user_id=" << g.loc.userId << "\n";
         out << "title_name=" << oneLine(g.titleName) << "\n";
         out << "user_name=" << oneLine(g.userName) << "\n";

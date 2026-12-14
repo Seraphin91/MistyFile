@@ -40,15 +40,18 @@ void logLine(const Hooks& hooks, const std::string& text) {
     if (hooks.log) hooks.log(text);
 }
 
-bool parseLocation(const proto::Request& req, Location& loc, std::string& err) {
-    return Location::fromArgs(req.args, loc, err);
+bool parseLocation(const proto::Request& req, const Backend& backend, Location& loc, std::string& err) {
+    if (!Location::fromArgs(req.args, loc, err)) return false;
+    if (loc.console() == backend.console()) return true;
+    err = tr("This game belongs to another console");
+    return false;
 }
 
 bool endsWith(const std::string& text, const std::string& suffix) {
     return text.size() >= suffix.size() && text.compare(text.size() - suffix.size(), suffix.size(), suffix) == 0;
 }
 
-bool checkIconArgs(const std::vector<std::string>& args, std::string& err) {
+bool checkIconArgs(const std::vector<std::string>& args, Console console, std::string& err) {
     if (args.size() == 2 && args[0] == "title" && isHex(args[1], 16)) return true;
     if (args.size() == 2 && args[0] == "nro") {
         const std::string path = normalizeSdPath(args[1]);
@@ -59,6 +62,8 @@ bool checkIconArgs(const std::vector<std::string>& args, std::string& err) {
         }
         return true;
     }
+    // Jeu DS : image de la ROM qui porte le même nom que cette save.
+    if (args.size() == 2 && args[0] == "nds" && console == Console::N3ds) return checkNdsPath(normalizeSdPath(args[1]), err);
     err = tr("Invalid icon request");
     return false;
 }
@@ -67,8 +72,23 @@ bool checkIconArgs(const std::vector<std::string>& args, std::string& err) {
 
 // ---------------------------------------------------------------- Location
 
+bool Location::complete() const {
+    switch (kind) {
+        case Kind::Official: return !titleId.empty() && !userId.empty();
+        case Kind::Ctr: return !titleId.empty();
+        case Kind::Sd:
+        case Kind::Nds: break;
+    }
+    return !path.empty();
+}
+
 std::vector<std::string> Location::toArgs() const {
-    if (kind == Kind::Official) return {"official", titleId, userId};
+    switch (kind) {
+        case Kind::Official: return {"official", titleId, userId};
+        case Kind::Ctr: return card ? std::vector<std::string>{"3ds", titleId, "card"} : std::vector<std::string>{"3ds", titleId};
+        case Kind::Nds: return {"nds", path};
+        case Kind::Sd: break;
+    }
     return {"sd", path};
 }
 
@@ -90,12 +110,31 @@ bool Location::fromArgs(const std::vector<std::string>& args, Location& out, std
         }
         return true;
     }
+    if ((args.size() == 2 || (args.size() == 3 && args[2] == "card")) && args[0] == "3ds") {
+        out = Location();
+        out.kind = Kind::Ctr;
+        out.titleId = args[1];
+        out.card = args.size() == 3;
+        if (isHex(out.titleId, 16)) return true;
+        err = tr("Invalid game ID");
+        return false;
+    }
+    if (args.size() == 2 && args[0] == "nds") {
+        out = Location();
+        out.kind = Kind::Nds;
+        out.path = normalizeSdPath(args[1]);
+        return checkNdsPath(out.path, err);
+    }
     err = tr("Invalid save location");
     return false;
 }
 
 std::string Location::key() const {
-    std::string raw = kind == Kind::Official ? titleId + "_" + userId.substr(0, 8) : "sd_" + path.substr(6);
+    const std::string file = path.size() > 6 ? path.substr(6) : path;
+    const std::string raw = kind == Kind::Official ? titleId + "_" + userId.substr(0, 8)
+                            : kind == Kind::Ctr    ? "3ds_" + titleId + (card ? "_card" : "")
+                            : kind == Kind::Nds    ? "nds_" + file
+                                                   : "sd_" + file;
     std::string out;
     for (char c : raw) {
         const bool keep = std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_' || c == '.';
@@ -107,7 +146,13 @@ std::string Location::key() const {
 
 std::string Location::label() const {
     if (kind == Kind::Official) return trf("game {0} / user {1}", titleId, userId.substr(0, 8));
+    if (kind == Kind::Ctr) return card ? trf("cartridge {0}", titleId) : trf("game {0}", titleId);
     return path;
+}
+
+std::string busyText(const Location& loc) {
+    return loc.card ? tr("Insert this game's cartridge in the Switch, then try again.")
+                    : tr("The game is running on the Switch: close it (HOME, then X).");
 }
 
 std::string normalizeSdPath(const std::string& path) {
@@ -158,6 +203,28 @@ bool checkSdPath(const std::string& path, bool asSave, std::string& err) {
         return false;
     }
     return true;
+}
+
+bool isNdsSaveName(const std::string& name) {
+    const std::string n = lower(name);
+    if (endsWith(n, ".sav")) return n.size() > 4;
+    return n.size() > 5 && n.back() >= '1' && n.back() <= '9' && endsWith(n.substr(0, n.size() - 1), ".sav");
+}
+
+bool checkNdsPath(const std::string& path, std::string& err) {
+    if (!checkSdPath(path, false, err)) return false;
+    if (isNdsSaveName(path.substr(path.rfind('/') + 1))) return true;
+    err = tr("Choose a DS save file (.sav)");
+    return false;
+}
+
+bool checkSingleFileTree(const std::vector<Entry>& entries, std::string& err) {
+    if (entries.size() == 1 && !entries[0].isDir && entries[0].path == kSingleFile &&
+        entries[0].size > 0 && entries[0].size <= kMaxSingleFile) {
+        return true;
+    }
+    err = tr("This is not the save data of a DS game");
+    return false;
 }
 
 bool isHex(const std::string& text, size_t length) {
@@ -237,9 +304,9 @@ bool handleRequest(Stream& s, Backend& backend, const proto::Request& req, const
             return reply(backend.listApps());
 
         case Op::GetIcon: {
-            if (!checkIconArgs(req.args, err)) return reply(Response::failure(err, Status::Refused));
+            if (!checkIconArgs(req.args, backend.console(), err)) return reply(Response::failure(err, Status::Refused));
             std::string jpeg;
-            const std::string arg = req.args[0] == "nro" ? normalizeSdPath(req.args[1]) : req.args[1];
+            const std::string arg = req.args[0] == "title" ? req.args[1] : normalizeSdPath(req.args[1]);
             if (!backend.readIcon(req.args[0], arg, jpeg, err)) return reply(Response::failure(err));
             if (jpeg.size() > proto::kMaxBlob) return reply(Response::failure(tr("Image too large")));
             Response r = Response::success();
@@ -262,7 +329,7 @@ bool handleRequest(Stream& s, Backend& backend, const proto::Request& req, const
             break;  // requêtes de la connexion "contrôle" : pas pour l'agent
 
         case Op::Describe: {
-            if (!parseLocation(req, loc, err)) return reply(Response::failure(err, Status::Refused));
+            if (!parseLocation(req, backend, loc, err)) return reply(Response::failure(err, Status::Refused));
             SaveInfo info;
             info.busy = backend.isBusy(loc);
             bool missing = false;
@@ -270,7 +337,7 @@ bool handleRequest(Stream& s, Backend& backend, const proto::Request& req, const
             if (handle) {
                 if (!summarize(handle->reader(), handle->entries, info, err)) return reply(Response::failure(err));
             } else if (!missing) {
-                if (info.busy) err = tr("The game is running on the Switch: close it (HOME, then X).");
+                if (info.busy) err = busyText(loc);
                 return reply(Response::failure(err, info.busy ? Status::Busy : Status::Error));
             }
             Response r = Response::success();
@@ -279,7 +346,7 @@ bool handleRequest(Stream& s, Backend& backend, const proto::Request& req, const
         }
 
         case Op::Read: {
-            if (!parseLocation(req, loc, err)) return reply(Response::failure(err, Status::Refused));
+            if (!parseLocation(req, backend, loc, err)) return reply(Response::failure(err, Status::Refused));
             bool missing = false;
             auto handle = backend.openRead(loc, missing, err);
             if (!handle) {
@@ -304,10 +371,9 @@ bool handleRequest(Stream& s, Backend& backend, const proto::Request& req, const
         }
 
         case Op::Write: {
-            if (!parseLocation(req, loc, err)) return reply(Response::failure(err, Status::Refused));
+            if (!parseLocation(req, backend, loc, err)) return reply(Response::failure(err, Status::Refused));
             if (backend.isBusy(loc)) {
-                return reply(Response::failure(tr("The game is running on the Switch: close it (HOME, then X)."),
-                                               Status::Busy));
+                return reply(Response::failure(busyText(loc), Status::Busy));
             }
             auto handle = backend.openWrite(loc, err);
             if (!handle) return reply(Response::failure(err));

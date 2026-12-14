@@ -15,6 +15,11 @@ std::string narrow(const std::wstring& wide);
 // Fenêtre Windows "Choisir un dossier". Renvoie "" si annulé.
 std::string pickFolder(HWND owner, const std::string& initialUtf8, const std::string& title);
 
+// Fenêtre Windows pour le fichier de save d'un jeu DS (.sav) : un fichier existant, ou le nom d'un
+// nouveau (suggestion : nom proposé, sans extension). Rien n'est écrit ici. "" si annulé.
+std::string pickSaveFile(HWND owner, const std::string& initialUtf8, const std::string& suggestion,
+                         const std::string& title);
+
 // Fenêtre Windows "Ouvrir" filtrée sur les images. Renvoie "" si annulé.
 std::string pickImageFile(HWND owner);
 

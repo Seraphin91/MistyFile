@@ -14,6 +14,9 @@
 // Tout se passe sur le thread de l'interface, sauf les travaux (vérifier, envoyer, recevoir,
 // connexion à Google), faits un par un sur un thread à part avec des copies.
 //
+// Une partie par console (Switch, 3DS / DS) : même compte, même liste enregistrée, mais seuls les
+// jeux de la partie affichée (setConsole) sont montrés, vérifiés et synchronisés ensemble.
+//
 // Le compte Google est gardé dans google.ini : adresse e-mail et jeton de renouvellement
 // chiffré pour la session Windows (DPAPI), inutilisable sur un autre ordinateur.
 
@@ -59,6 +62,11 @@ public:
     CloudModel& operator=(const CloudModel&) = delete;
 
     bool start(const CloudOptions& options, std::string& err);
+    // Autre console de l'app (avant start) : ses jeux du mode local prêtent aussi leur image.
+    void addLocal(const Controller& local) { locals_.push_back(&local); }
+    // Partie affichée (Switch au départ). Les travaux déjà demandés continuent.
+    void setConsole(Console console);
+    Console console() const { return console_; }
     void stop();  // annule le travail en cours (sans rien laisser à moitié) et attend la fin
 
     // Thread de l'interface, plusieurs fois par seconde.
@@ -122,6 +130,7 @@ private:
     struct Job {
         enum class Kind { SignIn, SignOut, Check, Sync, Trash, Keep };
         Kind kind = Kind::Check;
+        Console console = Console::Switch;  // partie qui l'a demandé (textes)
         std::vector<GameTask> games;
         model::SyncMode mode = model::SyncMode::Smart;
         std::string key;     // Trash, Keep : jeu sur le Drive (Keep : "" pour le réglage général)
@@ -187,7 +196,11 @@ private:
     void progress(const std::string& activity, uint64_t done, uint64_t total);
     std::filesystem::path tempFile(const char* prefix) const;
 
-    Controller& controller_;
+    bool shown(const cloud::ListGame& game) const { return game.loc.console() == console_; }  // partie affichée
+
+    Controller& controller_;                 // réglages de l'app, journal, dossiers (et jeux Switch)
+    std::vector<const Controller*> locals_;  // modes locaux des autres consoles
+    Console console_ = Console::Switch;
     bool started_ = false;
     std::filesystem::path accountFile_;
     std::filesystem::path listFile_;
@@ -210,7 +223,8 @@ private:
     std::shared_ptr<const cloud::Snapshot> snap_;  // dernière liste du Drive (nullptr : inconnue)
     std::string scanError_;
     std::map<std::string, std::string> driveIds_;  // clé -> identifiant des jeux seulement sur le Drive
-    std::map<std::string, std::string> iconIds_;   // identifiant ici -> jeu du mode local au même emplacement
+    // identifiant ici -> jeu du mode local au même emplacement (et son contrôleur)
+    std::map<std::string, std::pair<const Controller*, std::string>> iconIds_;
     std::map<std::string, DriveIcon> driveIcons_;  // clé -> image reçue du Drive
     std::map<std::string, std::string> driveIconIds_;  // identifiant ici -> clé (image du Drive montrée)
     std::map<std::string, uint32_t> iconsFetched_;     // thread du Drive : images déjà reçues (clé -> version)

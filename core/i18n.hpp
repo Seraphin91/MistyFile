@@ -15,6 +15,10 @@
 //   trf("Remove \"{0}\"?", name)            {0}, {1}... remplacés par les arguments
 //   trn("{0} game", "{0} games", n)         singulier / pluriel selon la langue, {0} = n
 // Les textes passés à tr / trf / trn doivent être des littéraux (le selftest les relève).
+//
+// Les textes parlent de « la Switch ». Pour une autre console, son nom y est mis à la place au
+// moment de l'affichage (« la 3DS ») : un seul texte à écrire et à traduire. L'app PC choisit le
+// nom par fil d'exécution (ConsoleScope) : ses parties Switch et 3DS travaillent en même temps.
 
 #include <cstddef>
 #include <string>
@@ -37,6 +41,21 @@ void setLanguage(std::string_view code);
 const char* language();  // code de la langue en cours
 std::string normalize(std::string_view code);  // code connu, sinon "en"
 char decimalSeparator();  // "." en anglais, "," en français
+
+// Nom de la console pour toute l'app (app 3DS) : nom littéral.
+void setConsoleName(const char* name);
+const char* consoleName();  // nom en cours : "Switch", "3DS"
+// Nom de la console pour ce fil d'exécution, jusqu'à la fin du bloc (nullptr : celui de l'app).
+class ConsoleScope {
+public:
+    explicit ConsoleScope(const char* name);
+    ~ConsoleScope();
+    ConsoleScope(const ConsoleScope&) = delete;
+    ConsoleScope& operator=(const ConsoleScope&) = delete;
+
+private:
+    const char* previous_;
+};
 
 const char* translate(const char* text);
 std::string format(const char* pattern, const std::string* args, size_t count);

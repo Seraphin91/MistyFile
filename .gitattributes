@@ -9,3 +9,5 @@
 *.jpg binary
 *.ico binary
 *.rgba binary
+*.cgfx binary
+*.wav binary

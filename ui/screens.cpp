@@ -11,6 +11,7 @@
 #include "i18n.hpp"
 #include "imgui_internal.h"
 #include "sound.hpp"
+#include "texts.hpp"
 #include "tree.hpp"
 
 namespace sb::ui {
@@ -27,125 +28,8 @@ enum Zone { kZoneNone = 0, kZoneSidebar = 1, kZonePage = 2, kZoneDialog = 3 };
 bool sw() { return isSwitch(); }
 bool navActive() { return GImGui->NavCursorVisible; }
 
-// Mode Google Drive (PC) : l'autre côté est Google Drive, pas la Switch. Fixé par draw().
-bool g_cloud = false;
-bool cloud() { return g_cloud; }
-
-// "Envoyer" part toujours de l'appareil où l'on est. Mode Google Drive : Push va de cet
-// appareil (PC ou Switch) vers Google Drive.
-SyncMode sendMode() { return sw() && !cloud() ? SyncMode::Pull : SyncMode::Push; }
-SyncMode fetchMode() { return sw() && !cloud() ? SyncMode::Push : SyncMode::Pull; }
-
-std::string modeLabel(SyncMode m) {
-    if (m == SyncMode::Smart) return tr("Sync");
-    if (cloud()) return m == SyncMode::Push ? tr("Send to Google Drive") : tr("Receive from Google Drive");
-    if (m == sendMode()) return sw() ? tr("Send to PC") : tr("Send to Switch");
-    return sw() ? tr("Receive from PC") : tr("Receive from Switch");
-}
-
-std::string modeLabelAll(SyncMode m) {
-    if (m == SyncMode::Smart) return tr("Sync all");
-    if (cloud()) return m == SyncMode::Push ? tr("Send all to Google Drive") : tr("Receive all from Google Drive");
-    if (m == sendMode()) return sw() ? tr("Send all to PC") : tr("Send all to Switch");
-    return sw() ? tr("Receive all from PC") : tr("Receive all from Switch");
-}
-
-// Mode Google Drive sur la Switch : cette Switch d'un côté, Google Drive de l'autre.
-std::string cloudHelpTextSwitch(const GameInfo& g, bool online) {
-    switch (g.verdict) {
-        case Verdict::NotConfigured:
-            return tr("This game's save data is on Google Drive. Add it to this Switch (below), then receive it.");
-        case Verdict::Unknown:
-            if (!online) return tr("Sign in to Google to use Google Drive (\"Google account\" on the left).");
-            return tr("Comparing save data…");
-        case Verdict::UpToDate:
-            return tr("Google Drive and this Switch have the same save data.");
-        case Verdict::PcNewer:
-            return tr("This Switch has newer save data: \"Sync\" sends it to Google Drive.");
-        case Verdict::SwitchNewer:
-            return tr("Google Drive has newer save data: \"Sync\" copies it to this Switch.");
-        case Verdict::OnlyPc:
-            return tr("The save data only exists on this Switch: \"Sync\" copies it to Google Drive.");
-        case Verdict::OnlySwitch:
-            return tr("The save data only exists on Google Drive: \"Sync\" copies it to this Switch.");
-        case Verdict::NoSave:
-            return tr("No save data on Google Drive or on this Switch. Start the game once, then come back here.");
-        default:
-            return "";
-    }
-}
-
-// Mode Google Drive : textes d'aide d'un jeu (cet appareil d'un côté, Google Drive de l'autre).
-std::string cloudHelpText(const GameInfo& g, bool online) {
-    if (sw()) return cloudHelpTextSwitch(g, online);
-    switch (g.verdict) {
-        case Verdict::NotConfigured:
-            if (g.driveOnly) {
-                return tr("This game's save data is on Google Drive. Choose its PC folder (below), then receive it.");
-            }
-            return tr("Choose the PC folder of the save data (settings below).");
-        case Verdict::Unknown:
-            if (!online) return tr("Sign in to Google to use Google Drive (\"Google account\" on the left).");
-            return tr("Comparing save data…");
-        case Verdict::UpToDate:
-            return tr("Google Drive and the PC have the same save data.");
-        case Verdict::PcNewer:
-            return tr("The PC has newer save data: \"Sync\" sends it to Google Drive.");
-        case Verdict::SwitchNewer:
-            return tr("Google Drive has newer save data: \"Sync\" copies it to the PC.");
-        case Verdict::OnlyPc:
-            return tr("The save data only exists on the PC: \"Sync\" copies it to Google Drive.");
-        case Verdict::OnlySwitch:
-            return tr("The save data only exists on Google Drive: \"Sync\" copies it to the PC.");
-        case Verdict::NoSave:
-            return tr("No save data on Google Drive or on the PC. Start the game once, then come back here.");
-        default:
-            return "";
-    }
-}
-
-std::string saveText(bool known, bool exists, uint64_t files, uint64_t bytes) {
-    if (!known) return "?";
-    if (!exists) return tr("No save data");
-    return trn("{0} file", "{0} files", files) + " · " + humanSize(bytes);
-}
-
-std::string helpText(const GameInfo& g, bool online) {
-    if (g.pending > 0) return tr("Transfer in progress, please wait.");
-    if (cloud()) {
-        std::string text = cloudHelpText(g, online);
-        if (!text.empty()) return text;
-    }
-    switch (g.verdict) {
-        case Verdict::NotConfigured:
-            return tr("Choose where the save data is on the Switch and the PC folder (settings below).");
-        case Verdict::Unknown:
-            if (!online) return sw() ? tr("The PC is not connected.") : tr("Open MistyFile on the Switch and connect it to this PC.");
-            return tr("Comparing save data…");
-        case Verdict::UpToDate:
-            return tr("The Switch and the PC have the same save data.");
-        case Verdict::PcNewer:
-            return sw() ? tr("The PC has newer save data: \"Sync\" copies it to this Switch.")
-                        : tr("The PC has newer save data: \"Sync\" sends it to the Switch.");
-        case Verdict::SwitchNewer:
-            return sw() ? tr("This Switch has newer save data: \"Sync\" sends it to the PC.")
-                        : tr("The Switch has newer save data: \"Sync\" copies it to the PC.");
-        case Verdict::OnlyPc:
-            return sw() ? tr("The save data only exists on the PC: \"Sync\" copies it to this Switch.")
-                        : tr("The save data only exists on the PC: \"Sync\" copies it to the Switch.");
-        case Verdict::OnlySwitch:
-            return tr("The save data only exists on the Switch: \"Sync\" copies it to the PC.");
-        case Verdict::Conflict:
-            return tr("Both saves have changed since the last sync. Choose the one to keep: send it or receive it.");
-        case Verdict::NoSave:
-            return tr("No save data on the Switch or on the PC. Start the game once, then come back here.");
-        case Verdict::Busy:
-            return tr("The game is running on the Switch: close it (HOME, then X) to sync.");
-        case Verdict::Error:
-            return g.errorText.empty() ? tr("Unable to read one of the two saves.") : g.errorText;
-    }
-    return "";
-}
+// Mode Google Drive : l'autre côté est Google Drive. Fixé par draw().
+bool cloud() { return textView().cloud; }
 
 std::string iconSourceText(const std::string& source) {
     if (source.empty() || source == "auto") return tr("Automatic");
@@ -172,40 +56,6 @@ int nameMatch(const std::string& app, const std::string& game) {
     if (a.empty() || g.size() < 3) return 0;
     if (a == g) return 2;
     return (a.find(g) != std::string::npos || g.find(a) != std::string::npos) ? 1 : 0;
-}
-
-std::string lastComponent(std::string path) {
-    while (!path.empty() && (path.back() == '/' || path.back() == '\\')) path.pop_back();
-    const size_t cut = path.find_last_of("/\\");
-    std::string name = cut == std::string::npos ? path : path.substr(cut + 1);
-    if (name.size() > 4 && name.compare(name.size() - 4, 4, ".nro") == 0) name.resize(name.size() - 4);
-    return name;
-}
-
-std::string sdParent(const std::string& path) {
-    const std::string norm = agent::normalizeSdPath(path);
-    const size_t slash = norm.find_last_of('/');
-    if (norm.size() <= 6 || slash == std::string::npos || slash < 6) return "sdmc:/";
-    return norm.substr(0, slash);
-}
-
-std::string sdJoin(const std::string& dir, const std::string& name) {
-    return !dir.empty() && dir.back() == '/' ? dir + name : dir + "/" + name;
-}
-
-// Chemins Windows (le PC peut être vu depuis la Switch).
-std::string pcJoin(const std::string& dir, const std::string& name) {
-    return !dir.empty() && (dir.back() == '\\' || dir.back() == '/') ? dir + name : dir + "\\" + name;
-}
-
-std::string pcParent(std::string path) {
-    if (path.size() <= 3) return "";  // "C:\" : retour aux emplacements
-    while (path.size() > 3 && (path.back() == '\\' || path.back() == '/')) path.pop_back();
-    const size_t cut = path.find_last_of("\\/");
-    if (cut == std::string::npos) return "";
-    std::string parent = path.substr(0, cut);
-    if (parent.size() == 2 && parent[1] == ':') parent += "\\";
-    return parent;
 }
 
 // Garde la fin du texte ("…\Saves\Jeu") pour tenir dans width.
@@ -244,12 +94,12 @@ struct ButtonFlow {
     }
 };
 
-// Où se trouve la version la plus récente de la save : "Switch", "PC", "both" (les deux) ou "".
+// Où se trouve la version la plus récente de la save : "Switch" (ou "3DS"), "PC", "both" (les deux) ou "".
 // À jour : d'où venait la save à la dernière synchro.
 std::string latestSide(const GameInfo& g) {
     // Mode Google Drive : « pc » est cet appareil (le PC, ou la Switch), l'autre côté Google Drive.
-    const char* self = cloud() && sw() ? "Switch" : "PC";
-    const char* other = cloud() ? "Google Drive" : "Switch";
+    const char* self = cloud() && sw() ? i18n::consoleName() : "PC";
+    const char* other = cloud() ? "Google Drive" : i18n::consoleName();
     switch (g.verdict) {
         case Verdict::PcNewer:
         case Verdict::OnlyPc:
@@ -272,117 +122,12 @@ std::string latestSide(const GameInfo& g) {
     return "";
 }
 
-std::string cloudLatestDetailSwitch(const GameInfo& g) {
-    switch (g.verdict) {
-        case Verdict::PcNewer:
-            return tr("On this Switch (newer than on Google Drive)");
-        case Verdict::SwitchNewer:
-            return tr("On Google Drive (newer than on this Switch)");
-        case Verdict::OnlyPc:
-            return tr("On this Switch (not on Google Drive yet)");
-        case Verdict::OnlySwitch:
-            return tr("On Google Drive (not on this Switch yet)");
-        case Verdict::Conflict:
-            return tr("Both have changed");
-        case Verdict::UpToDate:
-            if (g.lastFrom == "drive") return tr("Same on both · from Google Drive");
-            if (g.lastFrom == "switch") return tr("Same on both · from this Switch");
-            return tr("Same on both");
-        default:
-            break;
-    }
-    if (g.driveOnly) return tr("On Google Drive (not on this Switch yet)");
-    if (g.lastFrom == "drive") return tr("Last synced from Google Drive");
-    if (g.lastFrom == "switch") return tr("Last synced from this Switch");
-    return tr("Not known yet");
-}
-
-std::string cloudLatestDetail(const GameInfo& g) {
-    if (sw()) return cloudLatestDetailSwitch(g);
-    switch (g.verdict) {
-        case Verdict::PcNewer:
-            return tr("On the PC (newer than on Google Drive)");
-        case Verdict::SwitchNewer:
-            return tr("On Google Drive (newer than on the PC)");
-        case Verdict::OnlyPc:
-            return tr("On the PC (not on Google Drive yet)");
-        case Verdict::OnlySwitch:
-            return tr("On Google Drive (not on the PC yet)");
-        case Verdict::Conflict:
-            return tr("Both have changed");
-        case Verdict::UpToDate:
-            if (g.lastFrom == "drive") return tr("Same on both · from Google Drive");
-            if (g.lastFrom == "pc") return tr("Same on both · from the PC");
-            return tr("Same on both");
-        default:
-            break;
-    }
-    if (g.driveOnly) return tr("On Google Drive (not on the PC yet)");
-    if (g.lastFrom == "drive") return tr("Last synced from Google Drive");
-    if (g.lastFrom == "pc") return tr("Last synced from the PC");
-    return tr("Not known yet");
-}
-
-std::string latestDetail(const GameInfo& g) {
-    if (cloud()) return cloudLatestDetail(g);
-    switch (g.verdict) {
-        case Verdict::PcNewer:
-            return tr("On the PC (newer than on the Switch)");
-        case Verdict::SwitchNewer:
-            return tr("On the Switch (newer than on the PC)");
-        case Verdict::OnlyPc:
-            return tr("On the PC (not on the Switch yet)");
-        case Verdict::OnlySwitch:
-            return tr("On the Switch (not on the PC yet)");
-        case Verdict::Conflict:
-            return tr("Both have changed");
-        case Verdict::UpToDate:
-            if (g.lastFrom == "switch") return tr("Same on both · from the Switch");
-            if (g.lastFrom == "pc") return tr("Same on both · from the PC");
-            return tr("Same on both");
-        default:
-            break;
-    }
-    if (g.lastFrom == "switch") return tr("Last synced from the Switch");
-    if (g.lastFrom == "pc") return tr("Last synced from the PC");
-    return tr("Not known yet");
-}
-
 }  // namespace
 
 // ================================================================= Textes communs
 
 std::string Screens::verdictText(const GameInfo& g, bool online, bool shortText) {
-    if (g.pending > 0) return shortText ? tr("Transferring…") : tr("Transfer in progress…");
-    switch (g.verdict) {
-        case Verdict::NotConfigured:
-            if (cloud() && g.driveOnly) return tr("Only on Google Drive");  // d'un autre appareil
-            return tr("Not set up");
-        case Verdict::Unknown:
-            if (!online) return cloud() ? tr("Not signed in to Google") : sw() ? tr("PC not connected") : tr("Switch not connected");
-            return tr("Checking…");
-        case Verdict::UpToDate:
-            return tr("Up to date");
-        case Verdict::PcNewer:  // mode Google Drive : « pc » est cet appareil
-            if (shortText) return sw() && !cloud() ? tr("To receive") : tr("To send");
-            return cloud() && sw() ? tr("Newer on this Switch") : tr("Newer on the PC");
-        case Verdict::SwitchNewer:
-            if (shortText) return sw() && !cloud() ? tr("To send") : tr("To receive");
-            return cloud() ? tr("Newer on Google Drive") : tr("Newer on the Switch");
-        case Verdict::OnlyPc:
-            return cloud() && sw() ? tr("Only on this Switch") : tr("Only on the PC");
-        case Verdict::OnlySwitch:
-            return cloud() ? tr("Only on Google Drive") : tr("Only on the Switch");
-        case Verdict::Conflict:
-            return shortText ? tr("Conflict") : tr("Conflict: both saves have changed");
-        case Verdict::NoSave:
-            return tr("No save data");
-        case Verdict::Busy:
-            return shortText ? tr("Game running") : tr("Game running on the Switch");
-        case Verdict::Error:
-            return tr("Error");
-    }
-    return "";
+    return ui::verdictText(g, online, shortText);
 }
 
 ImU32 Screens::verdictColor(const GameInfo& g, bool online) {
@@ -414,6 +159,11 @@ Screens::Screens(Model& model, Platform& platform) : model_(model), platform_(pl
 }
 
 Screens::~Screens() { releaseTextures(); }
+
+void Screens::setConsole(Console console) {
+    console_ = console;
+    resetDraft();
+}
 
 void Screens::releaseTextures() {
     for (ImTextureID* t : {&logoSmall_, &logoLarge_}) {
@@ -553,7 +303,7 @@ void Screens::gameIcon(const GameInfo& g, const ImVec2& pos, float size) {
 // ================================================================= Écran complet
 
 void Screens::draw() {
-    g_cloud = cloud_;
+    textView().cloud = cloud_;
     beginFrame();
     // Logo de l'app (en-tête, image par défaut des jeux), créé une fois le rendu prêt.
     createLogoTextures(platform_, logoSmall_, logoLarge_);
@@ -772,6 +522,11 @@ void Screens::drawHeader(const ImVec2& min, const ImVec2& max) {
     const float titleSize = std::round(ImGui::GetFontSize() * 1.3f);
     dl->AddText(boldFont(), titleSize, ImVec2(lc.x + logo * 0.5f + em(0.6f), std::floor(midY - titleSize * 0.55f)),
                 col::kText, "MistyFile");
+    if (console_ == Console::N3ds) {  // PC : partie 3DS (la partie Switch garde son titre d'avant)
+        const float w = boldFont()->CalcTextSizeA(titleSize, FLT_MAX, 0.0f, "MistyFile").x;
+        dl->AddText(ImVec2(lc.x + logo * 0.5f + em(1.2f) + w, std::floor(midY - ImGui::GetFontSize() * 0.4f)), col::kTeal,
+                    "3DS / DS");
+    }
 
     // État de la connexion
     const model::Status& st = model_.status();
@@ -899,7 +654,8 @@ ItemResult Screens::gameRow(const GameInfo& g, bool selected, bool wide) {
     const float smallSize = std::round(lineH * small);
     const float subStep = std::round(smallSize * 1.12f);
     const bool online = model_.online();
-    const std::string status = verdictText(g, online, !wide);
+    const std::string media = mediaText(g);  // 3DS : le même jeu peut y être en cartouche et installé
+    const std::string status = (media.empty() ? media : media + "  ·  ") + verdictText(g, online, !wide);
     const ImU32 color = verdictColor(g, online);
 
     // Liste complète : colonne "Dernière version" à droite.
@@ -1280,7 +1036,7 @@ void Screens::pageGame(const GameInfo& g) {
     ImGui::PushFont(boldFont(), ImGui::GetStyle().FontSizeBase * 1.45f);
     textColored(col::kText, g.name);
     ImGui::PopFont();
-    std::string type = g.official ? tr("Official game") : "Homebrew";
+    std::string type = typeText(g);
     if (g.official && !g.userName.empty()) type += " · " + trf("user {0}", g.userName);
     textDim(type);
     {
@@ -1315,6 +1071,7 @@ void Screens::pageGame(const GameInfo& g) {
     sectionTitle(tr("Save data"));
     // Mode Google Drive : « pc » est cet appareil (ce PC, ou cette Switch), « sw » Google Drive.
     const bool cloudSw = cloud() && sw();
+    const bool nds = g.platform == sb::Platform::Nds;  // save en un seul fichier
     infoRow(cloud() ? tr("On Google Drive") : sw() ? tr("On this Switch") : tr("On the Switch"),
             saveText(g.swKnown, g.swExists, g.swFiles, g.swBytes));
     if (cloudSw) {
@@ -1322,7 +1079,7 @@ void Screens::pageGame(const GameInfo& g) {
                                                   : saveText(g.pcKnown, g.pcExists, g.pcFiles, g.pcBytes));
     } else {
         // Jeu venu de Google Drive, pas encore sur ce PC : pas de dossier, rien à lire.
-        infoRow(tr("On the PC"), g.pcDir.empty() ? std::string(tr("No PC folder chosen"))
+        infoRow(tr("On the PC"), g.pcDir.empty() ? std::string(nds ? tr("No save file chosen on the PC") : tr("No PC folder chosen"))
                                                  : saveText(g.pcKnown, g.pcExists, g.pcFiles, g.pcBytes));
     }
     infoRow(tr("Latest version"), latestDetail(g), g.verdict == Verdict::Conflict ? col::kOrange : col::kText);
@@ -1345,8 +1102,15 @@ void Screens::pageGame(const GameInfo& g) {
             if (!model_.updateGame(id, "name", {name}, err)) showError(err);
         });
     }
-    infoRow(tr("Type"), g.official ? tr("Official game") : "Homebrew");
-    if (g.official) {
+    infoRow(tr("Type"), typeText(g));
+    if (g.platform == sb::Platform::Ctr) {
+        const std::string value = (g.titleName.empty() ? g.titleId : g.titleName) + " · " + mediaText(g);
+        if (cloud()) infoRow(tr("Game"), value);
+        else if (listRow("##title", tr("Game"), value, col::kValue, editable)) chooseTitle(id);
+    } else if (nds) {
+        if (cloud()) infoRow(tr("Save file on the Switch"), fitTail(g.sdPath, valueW));
+        else if (listRow("##nds", tr("Save file on the Switch"), fitTail(g.sdPath, valueW), col::kValue, editable)) chooseSdFolder(id);
+    } else if (g.official) {
         std::string value = g.titleName.empty() ? g.titleId : g.titleName;
         if (!g.userName.empty()) value += " · " + g.userName;
         if (cloud()) {
@@ -1369,7 +1133,7 @@ void Screens::pageGame(const GameInfo& g) {
             std::string err;
             if (!model_.updateGame(id, "add", {}, err)) showError(err);
         }
-    } else if (listRow("##pc", tr("PC folder"), g.pcDir.empty() ? std::string(tr("Choose…")) : fitTail(g.pcDir, valueW),
+    } else if (listRow("##pc", nds ? tr("Save file on the PC") : tr("PC folder"), g.pcDir.empty() ? std::string(tr("Choose…")) : fitTail(g.pcDir, valueW),
                        col::kValue, editable && g.pending == 0)) {
         choosePcFolder(id);
     }
@@ -1427,7 +1191,7 @@ void Screens::pageGame(const GameInfo& g) {
     }
     if (platform_.hasFileDialogs() && !g.pcDir.empty()) {
         if (listRow("##openpc", tr("Open PC folder"), "", col::kValue)) {
-            if (!platform_.openFolder(g.pcDir)) showError(tr("This folder doesn't exist yet."));
+            if (!platform_.openFolder(nds ? pcParent(g.pcDir) : g.pcDir)) showError(tr("This folder doesn't exist yet."));
         }
     }
     const std::string name = g.name;
@@ -1487,6 +1251,7 @@ void Screens::pageGame(const GameInfo& g) {
 
 void Screens::resetDraft() {
     draft_ = model::NewGame();
+    if (console_ == Console::N3ds) draft_.platform = sb::Platform::Ctr;
     draftNameEdited_ = false;
     draftForwarderId_.clear();
     draftForwarderName_.clear();
@@ -1501,7 +1266,9 @@ void Screens::pageAdd() {
         spacing(0.4f);
         textColored(col::kText, tr("2. Here, choose \"Refresh all\" in All games: the game appears in the list, marked \"Only on Google Drive\"."));
         spacing(0.4f);
-        textColored(col::kText, tr("3. Open it and choose its PC folder: it is added to this PC, ready to sync."));
+        textColored(col::kText, console_ == Console::N3ds
+                                    ? tr("3. Open it and choose its folder on the PC (its .sav file for a DS game): it is added to this PC, ready to sync.")
+                                    : tr("3. Open it and choose its PC folder: it is added to this PC, ready to sync."));
         return;
     }
     // Mode Google Drive sur la Switch : la liste de ce mode, à part de celle du mode local ; tout
@@ -1511,14 +1278,34 @@ void Screens::pageAdd() {
                                         : tr("Its save data will be synced between the Switch and a PC folder."));
     const float valueW = ImGui::GetContentRegionAvail().x * 0.55f;
 
+    const bool ctr = draft_.platform == sb::Platform::Ctr, nds = draft_.platform == sb::Platform::Nds;
     sectionTitle(tr("Game type (cannot be changed later)"));
-    if (optionRow("##hb", "Homebrew", tr("Save data in a folder on the SD card"), !draft_.official)) draft_.official = false;
-    if (optionRow("##off", tr("Official game"), tr("Save data managed by the console (cartridge or eShop)"), draft_.official)) {
-        draft_.official = true;
+    if (console_ == Console::N3ds) {
+        const auto pick = [this](sb::Platform platform) {  // l'autre sorte se range ailleurs : emplacements à refaire
+            if (draft_.platform == platform) return;
+            resetDraft();
+            draft_.platform = platform;
+        };
+        if (optionRow("##ctr", tr("3DS game"), tr("Cartridge, or game installed on the console"), ctr)) pick(sb::Platform::Ctr);
+        if (optionRow("##nds", tr("DS game"), tr("Its .sav file on the SD card (TWiLight Menu++, nds-bootstrap)"), nds)) pick(sb::Platform::Nds);
+    } else {
+        if (optionRow("##hb", "Homebrew", tr("Save data in a folder on the SD card"), !draft_.official)) draft_.official = false;
+        if (optionRow("##off", tr("Official game"), tr("Save data managed by the console (cartridge or eShop)"), draft_.official)) {
+            draft_.official = true;
+        }
     }
 
     sectionTitle(tr("Locations"));
-    if (draft_.official) {
+    if (ctr) {
+        const std::string value = draft_.titleId.empty()
+                                      ? std::string(tr("Choose…"))
+                                      : draft_.titleName + " · " + mediaText(draft_.platform, draft_.card);
+        if (listRow("##title", tr("Game"), value)) chooseTitle("");
+    } else if (nds) {
+        if (listRow("##sd", tr("Save file on the Switch"), draft_.sdPath.empty() ? std::string(tr("Choose…")) : fitTail(draft_.sdPath, valueW))) {
+            chooseSdFolder("");
+        }
+    } else if (draft_.official) {
         std::string value = draft_.titleName;
         if (!draft_.userName.empty()) value += " · " + draft_.userName;
         if (listRow("##title", tr("Game and user"), value.empty() ? std::string(tr("Choose…")) : value)) chooseTitle("");
@@ -1534,7 +1321,7 @@ void Screens::pageAdd() {
         }
     }
     if (!cloudSw &&
-        listRow("##pc", tr("PC folder"), draft_.pcDir.empty() ? std::string(tr("Choose…")) : fitTail(draft_.pcDir, valueW))) {
+        listRow("##pc", nds ? tr("Save file on the PC") : tr("PC folder"), draft_.pcDir.empty() ? std::string(tr("Choose…")) : fitTail(draft_.pcDir, valueW))) {
         choosePcFolder("");
     }
     if (listRow("##name", tr("Name"), draft_.name.empty() ? std::string(tr("(automatic)")) : draft_.name)) {
@@ -1544,7 +1331,7 @@ void Screens::pageAdd() {
         });
     }
 
-    const bool hasLocation = draft_.official ? !draft_.titleId.empty() : !draft_.sdPath.empty();
+    const bool hasLocation = draft_.official || ctr ? !draft_.titleId.empty() : !draft_.sdPath.empty();
     const bool ready = hasLocation && (cloudSw || !draft_.pcDir.empty());
     spacing(0.8f);
     // Mode Google Drive : la liste est sur cet appareil, pas besoin d'être connecté pour ajouter.
@@ -1562,9 +1349,13 @@ void Screens::pageAdd() {
     if (!ready) {
         spacing(0.3f);
         if (!hasLocation) {
-            textDim(draft_.official ? tr("Choose the game and user on the Switch.") : tr("Choose the save folder on the Switch."));
+            textDim(ctr               ? tr("Choose the game on the Switch.")
+                    : nds             ? tr("Choose the game's .sav file on the Switch.")
+                    : draft_.official ? tr("Choose the game and user on the Switch.")
+                                      : tr("Choose the save folder on the Switch."));
         } else {
-            textDim(tr("Choose the PC folder where the save data will be stored."));
+            textDim(nds ? tr("Choose the .sav file used on the PC, for example by an emulator. It can be a new file.")
+                        : tr("Choose the PC folder where the save data will be stored."));
         }
     }
     if (!cloud() && !model_.online()) {
@@ -1698,16 +1489,6 @@ std::string Screens::offlineNote() const {
     return trf("Offline: last known state from {0}. Connect to the PC to sync.", i18n::date(since));
 }
 
-std::string backupsLabel(int n) {
-    if (n <= 0) return tr("Off");
-    return trn("{0} backup", "{0} backups", n);
-}
-
-std::pair<std::string, std::string> backupsOption(int n) {
-    if (n <= 0) return {tr("Off"), tr("The replaced save data is not kept")};
-    return {backupsLabel(n), ""};
-}
-
 FirewallAction drawFirewallNotice(FirewallNotice notice, bool waiting) {
     if (notice == FirewallNotice::None) return FirewallAction::None;
     spacing(0.6f);
@@ -1776,21 +1557,26 @@ void Screens::pageOptions(Page& p) {
 
 void Screens::applyLocation(const std::string& gameId, Purpose purpose, const std::vector<std::string>& values) {
     if (gameId.empty()) {
-        if (purpose == Purpose::GameSd && values.size() == 1) {
+        if ((purpose == Purpose::GameSd || purpose == Purpose::GameNds) && values.size() == 1) {
             draft_.sdPath = values[0];
-            if (!draftNameEdited_) draft_.name = lastComponent(values[0]);
+            if (!draftNameEdited_) draft_.name = purpose == Purpose::GameNds ? ndsName(values[0]) : lastComponent(values[0]);
         } else if (purpose == Purpose::GameTitle && values.size() == 4) {
             draft_.titleId = values[0];
             draft_.userId = values[1];
             draft_.titleName = values[2];
             draft_.userName = values[3];
+            if (draft_.platform == sb::Platform::Ctr) {  // pas d'utilisateurs sur la 3DS : le support à la place
+                draft_.card = values[1] == "card";
+                draft_.userId.clear();
+                draft_.userName.clear();
+            }
             if (!draftNameEdited_) draft_.name = values[2];
         } else if (purpose == Purpose::GamePc && values.size() == 1) {
             draft_.pcDir = values[0];
         }
         return;
     }
-    const char* key = purpose == Purpose::GameSd ? "sd" : purpose == Purpose::GameTitle ? "title" : "pc";
+    const char* key = purpose == Purpose::GameSd || purpose == Purpose::GameNds ? "sd" : purpose == Purpose::GameTitle ? "title" : "pc";
     std::string err;
     if (!model_.updateGame(gameId, key, values, err)) showError(err);
 }
@@ -1804,7 +1590,9 @@ void Screens::chooseSdFolder(const std::string& gameId) {
     const GameInfo* g = gameId.empty() ? nullptr : model_.find(gameId);
     const std::string current = g ? g->sdPath : draft_.sdPath;
     if (!current.empty()) start = sdParent(current);
-    Page& p = push(PageKind::SdBrowser, Purpose::GameSd, tr("Save folder"), gameId);
+    const bool nds = (g ? g->platform : draft_.platform) == sb::Platform::Nds;
+    Page& p = nds ? push(PageKind::SdBrowser, Purpose::GameNds, tr("Save file"), gameId)
+                  : push(PageKind::SdBrowser, Purpose::GameSd, tr("Save folder"), gameId);
     p.token = nextToken_++;
     loadSd(p.token, start);
 }
@@ -1814,7 +1602,7 @@ void Screens::chooseTitle(const std::string& gameId) {
         showError(tr("Connect the Switch first to see its games."));
         return;
     }
-    Page& p = push(PageKind::TitlePicker, Purpose::GameTitle, tr("Game and user"), gameId);
+    Page& p = push(PageKind::TitlePicker, Purpose::GameTitle, console_ == Console::N3ds ? tr("Game") : tr("Game and user"), gameId);
     const uint64_t token = p.token = nextToken_++;
     p.loading = true;
     model_.listProfiles([this, token](bool ok, const std::string& err, const Rows& rows) {
@@ -1838,7 +1626,16 @@ void Screens::choosePcFolder(const std::string& gameId) {
     const GameInfo* g = gameId.empty() ? nullptr : model_.find(gameId);
     const std::string current = g ? g->pcDir : draft_.pcDir;
     if (platform_.hasFileDialogs()) {
-        const std::string dir = platform_.pickPcFolder(current, tr("PC folder for this save data"));
+        const sb::Platform kind = g ? g->platform : draft_.platform;
+        if (kind == sb::Platform::Nds) {
+            const std::string suggestion = ndsName(g ? g->sdPath : draft_.sdPath);
+            const std::string file = platform_.pickSaveFile(current, suggestion, tr("Save file of this DS game on the PC"));
+            if (!file.empty()) applyLocation(gameId, Purpose::GamePc, {file});
+            return;
+        }
+        std::string start = current;
+        if (start.empty() && kind == sb::Platform::Ctr) start = platform_.emulatorSaveDir(g ? g->titleId : draft_.titleId);
+        const std::string dir = platform_.pickPcFolder(start, tr("PC folder for this save data"));
         if (!dir.empty()) applyLocation(gameId, Purpose::GamePc, {dir});
         return;
     }
@@ -1907,18 +1704,22 @@ void Screens::loadTitles(uint64_t token, const std::string& userId) {
         page->titlesLoading = false;
         if (!ok) page->error = err;
         else page->titles = rows;
+        // Sans choix d'utilisateur, la liste est le premier élément de la page : le curseur y va.
+        if (console_ == Console::N3ds && page == &stack_.back() && navActive()) focusPage_ = true;
     });
 }
 
 void Screens::pageSdBrowser(Page& p) {
     const bool forNro = p.purpose == Purpose::IconNro;
-    pageTitle(p.title, forNro ? tr("Open the app's folder, then choose its .nro file.")
-                              : tr("Open the folder that contains the save files, then choose it."));
+    const bool forNds = p.purpose == Purpose::GameNds;
+    pageTitle(p.title, forNro   ? tr("Open the app's folder, then choose its .nro file.")
+                       : forNds ? tr("Open the folder of your DS saves, then choose the .sav file of the game.")
+                                : tr("Open the folder that contains the save files, then choose it."));
     textColored(col::kValue, fitTail(p.path, ImGui::GetContentRegionAvail().x));
     spacing(0.3f);
 
     const uint64_t token = p.token;
-    if (!forNro) {
+    if (!forNro && !forNds) {
         std::string err;
         const bool valid = agent::checkSdPath(p.path, true, err);
         if (listRow("##choose", tr("Choose this folder"), "", col::kValue, valid && !p.loading)) {
@@ -1948,7 +1749,7 @@ void Screens::pageSdBrowser(Page& p) {
         textDim(tr("(empty folder)"));
         return;
     }
-    std::string open, chosenNro;
+    std::string open, chosenNro, chosenNds;
     int i = 0;
     for (const auto& row : p.rows) {
         if (row.size() < 3) continue;
@@ -1959,11 +1760,19 @@ void Screens::pageSdBrowser(Page& p) {
             const std::string size = humanSize(std::strtoull(row[2].c_str(), nullptr, 10));
             if (forNro && isNro(row[0])) {
                 if (listRow("##nro", row[0], size)) chosenNro = sdJoin(p.path, row[0]);
+            } else if (forNds && agent::isNdsSaveName(row[0])) {
+                if (listRow("##sav", row[0], size)) chosenNds = sdJoin(p.path, row[0]);
             } else {
                 infoRow(row[0], size, col::kTextDim);
             }
         }
         ImGui::PopID();
+    }
+    if (!chosenNds.empty()) {
+        const std::string gameId = p.gameId;
+        pop();
+        applyLocation(gameId, Purpose::GameNds, {chosenNds});
+        return;
     }
     if (!chosenNro.empty()) {
         const std::string gameId = p.gameId;
@@ -1980,7 +1789,8 @@ void Screens::pageSdBrowser(Page& p) {
 }
 
 void Screens::pageTitlePicker(Page& p) {
-    pageTitle(p.title, tr("Choose the user, then the game."));
+    const bool users = console_ == Console::Switch;  // la 3DS n'a pas d'utilisateurs : les jeux tout de suite
+    pageTitle(p.title, users ? tr("Choose the user, then the game.") : tr("Games with save data: cartridge inserted, and games installed on the console."));
     if (p.loading) {
         textDim(tr("Loading…"));
         return;
@@ -1990,10 +1800,10 @@ void Screens::pageTitlePicker(Page& p) {
         return;
     }
     const uint64_t token = p.token;
-    sectionTitle(tr("User"));
+    if (users) sectionTitle(tr("User"));
     int i = 0;
     for (const auto& row : p.rows) {
-        if (row.size() < 2) continue;
+        if (row.size() < 2 || !users) continue;
         ImGui::PushID(i++);
         if (optionRow("##profile", row[1], "", row[0] == p.profileId) && row[0] != p.profileId) {
             p.profileId = row[0];
@@ -2004,7 +1814,7 @@ void Screens::pageTitlePicker(Page& p) {
     }
     if (p.profileId.empty()) return;
 
-    sectionTitle(tr("Game"));
+    if (users) sectionTitle(tr("Game"));
     if (p.titlesLoading) {
         textDim(tr("Loading…"));
         return;
@@ -2013,24 +1823,40 @@ void Screens::pageTitlePicker(Page& p) {
         textColored(col::kRed, p.error);
         return;
     }
-    if (p.titles.empty()) {
+    if (users && p.titles.empty()) {
         textDim(tr("No game with save data for this user."));
         return;
     }
     i = 0;
-    for (const auto& row : p.titles) {
-        if (row.size() < 2) continue;
-        ImGui::PushID(i++);
-        if (listRowSub("##title", row[1].empty() ? row[0] : row[1], row[0])) {
-            const std::string gameId = p.gameId;
-            const std::vector<std::string> values = {row[0], p.profileId, row[1], p.profileName};
+    // true : un jeu est choisi, la page est fermée. 3DS : le support à la place de l'utilisateur.
+    const auto list = [&](const auto& wanted, const char* none) {
+        bool any = false;
+        for (const auto& row : p.titles) {
+            if (row.size() < 2 || !wanted(row)) continue;
+            any = true;
+            ImGui::PushID(i++);
+            const bool picked = listRowSub("##title", row[1].empty() ? row[0] : row[1], row[0]);
             ImGui::PopID();
+            if (!picked) continue;
+            const std::string gameId = p.gameId;
+            const std::string second = users ? p.profileId : row.size() > 2 ? row[2] : std::string();
+            const std::vector<std::string> values = {row[0], second, row[1], p.profileName};
             pop();
             applyLocation(gameId, Purpose::GameTitle, values);
-            return;
+            return true;
         }
-        ImGui::PopID();
+        if (!any && none) textDim(none);
+        return false;
+    };
+    if (users) {
+        list([](const proto::Row&) { return true; }, nullptr);
+        return;
     }
+    const auto onCard = [](const proto::Row& row) { return row.size() > 2 && row[2] == "card"; };
+    sectionTitle(tr("Cartridge in the console"));
+    if (list(onCard, tr("Empty: insert a 3DS cartridge, then come back here."))) return;
+    sectionTitle(tr("Digital games"));
+    list([&](const proto::Row& row) { return !onCard(row); }, tr("No installed game with save data."));
 }
 
 void Screens::chooseForwarder() {
@@ -2244,7 +2070,8 @@ void Screens::pageIconChoice(Page& p) {
         });
         return;
     }
-    if (listRowSub("##nro", tr("Icon from a .nro file"), tr("Choose a homebrew app on the SD card"), "", col::kValue,
+    if (console_ == Console::Switch &&
+        listRowSub("##nro", tr("Icon from a .nro file"), tr("Choose a homebrew app on the SD card"), "", col::kValue,
                    online)) {
         Page& browser = push(PageKind::SdBrowser, Purpose::IconNro, tr(".nro file"), id);
         browser.token = nextToken_++;
@@ -2284,25 +2111,7 @@ void Screens::pageIconChoice(Page& p) {
 // ================================================================= Actions
 
 std::string Screens::backupNote(bool onPc, const GameInfo* g) const {
-    // Copies gardées là où la save est remplacée : nombre propre au jeu, sinon réglage général
-    // (celui de la Switch n'est connu que sur elle).
-    if (cloud() && !onPc) {  // Google Drive : l'ancienne save y reste comme ancienne version (réglage du Drive)
-        const int driveKeep = g && g->driveKeep >= 0 ? g->driveKeep : model_.settings().driveBackups;
-        return driveKeep == 0 ? tr("Backups are turned off: the old save data on Google Drive will not be kept.")
-                              : tr("The old save data is kept as an old version on Google Drive.");
-    }
-    const int keep = g && g->backupsKeep >= 0 ? g->backupsKeep
-                     : onPc || cloud()        ? model_.settings().backupsToKeep
-                                              : (sw() ? localBackups_ : -1);
-    if (keep < 0) return tr("The old save data is kept as a backup on the Switch, unless backups are turned off there.");
-    // Switch en mode Google Drive : la save remplacée « ici » est celle de cette Switch.
-    const bool pcSide = onPc && !(cloud() && sw());
-    if (keep == 0) {
-        return pcSide ? tr("Backups are turned off on the PC: the old save data will not be kept.")
-                      : tr("Backups are turned off on this Switch: the old save data will not be kept.");
-    }
-    return pcSide ? tr("The old save data is kept as a backup on the PC.")
-                  : tr("The old save data is kept as a backup on this Switch.");
+    return ui::backupNote(onPc, g, model_.settings(), localBackups_);
 }
 
 void Screens::askSync(const std::string& id, SyncMode mode) {
@@ -2314,20 +2123,7 @@ void Screens::askSync(const std::string& id, SyncMode mode) {
         model_.sync(id, mode);
         return;
     }
-    std::string text;
-    if (cloud() && sw()) {
-        text = push ? tr("Google Drive's save data will be replaced by this Switch's.")
-                    : tr("This Switch's save data will be replaced by Google Drive's.");
-    } else if (cloud()) {
-        text = push ? tr("Google Drive's save data will be replaced by the PC's.")
-                    : tr("The PC's save data will be replaced by Google Drive's.");
-    } else if (push) {
-        text = sw() ? tr("This Switch's save data will be replaced by the PC's.")
-                    : tr("The Switch's save data will be replaced by the PC's.");
-    } else {
-        text = tr("The PC's save data will be replaced by the Switch's.");
-    }
-    text += "\n" + backupNote(!push, g);
+    const std::string text = replaceText(push) + "\n" + backupNote(!push, g);
     confirm(trf("{0}?", modeLabel(mode)), trf("\"{0}\": {1}", g->name, text), modeLabel(mode),
             [this, id, mode] { model_.sync(id, mode); });
 }
@@ -2338,18 +2134,7 @@ void Screens::askSyncAll(SyncMode mode) {
         return;
     }
     const bool push = mode == SyncMode::Push;
-    std::string text;
-    if (cloud() && sw()) {
-        text = push ? tr("Google Drive's save data will be replaced by this Switch's, for all games.")
-                    : tr("This Switch's save data will be replaced by Google Drive's, for all games.");
-    } else if (cloud()) {
-        text = push ? tr("Google Drive's save data will be replaced by the PC's, for all games.")
-                    : tr("The PC's save data will be replaced by Google Drive's, for all games.");
-    } else {
-        text = push ? tr("The Switch's save data will be replaced by the PC's, for all games.")
-                    : tr("The PC's save data will be replaced by the Switch's, for all games.");
-    }
-    text += "\n" + backupNote(!push);
+    const std::string text = replaceAllText(push) + "\n" + backupNote(!push);
     confirm(trf("{0}?", modeLabelAll(mode)), text, modeLabelAll(mode), [this, mode] { model_.syncAll(mode); });
 }
 

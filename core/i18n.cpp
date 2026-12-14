@@ -2,6 +2,9 @@
 
 #include <atomic>
 #include <cstdio>
+#include <cstring>
+#include <map>
+#include <mutex>
 #include <unordered_map>
 #include <vector>
 
@@ -53,7 +56,39 @@ const std::vector<Map>& maps() {
 
 std::atomic<size_t> g_current{0};  // anglais au départ
 
+constexpr const char* kSwitch = "Switch";  // le nom écrit dans les textes
+std::atomic<const char*> g_console{kSwitch};
+thread_local const char* t_console = nullptr;
+
+// Texte avec le nom d'une autre console. Gardé : translate() renvoie un pointeur toujours valable
+// (il y a au plus un texte gardé par texte du code, par langue et par console).
+const char* named(const char* text, const char* console) {
+    if (!std::strstr(text, kSwitch)) return text;
+    static std::mutex mutex;
+    static std::map<std::string, std::string, std::less<>> cache;
+    const std::string key = std::string(console) + '\n' + text;
+    std::lock_guard<std::mutex> lock(mutex);
+    auto it = cache.find(key);
+    if (it != cache.end()) return it->second.c_str();
+    std::string out;
+    const char* p = text;
+    while (const char* hit = std::strstr(p, kSwitch)) {
+        out.append(p, hit);
+        out += console;
+        p = hit + std::strlen(kSwitch);
+    }
+    out += p;
+    return cache.emplace(key, std::move(out)).first->second.c_str();
+}
+
 }  // namespace
+
+void setConsoleName(const char* name) { g_console.store(name && *name ? name : kSwitch, std::memory_order_release); }
+
+const char* consoleName() { return t_console ? t_console : g_console.load(std::memory_order_acquire); }
+
+ConsoleScope::ConsoleScope(const char* name) : previous_(t_console) { t_console = name; }
+ConsoleScope::~ConsoleScope() { t_console = previous_; }
 
 size_t languageCount() { return kCount; }
 
@@ -84,10 +119,13 @@ std::string normalize(std::string_view code) {
 const char* translate(const char* text) {
     if (!text) return "";
     const size_t index = g_current.load(std::memory_order_acquire);
-    if (!kLanguages[index].table) return text;
-    const Map& map = maps()[index];
-    const auto it = map.find(text);
-    return it == map.end() ? text : it->second;
+    if (kLanguages[index].table) {
+        const Map& map = maps()[index];
+        const auto it = map.find(text);
+        if (it != map.end()) text = it->second;
+    }
+    const char* console = t_console ? t_console : g_console.load(std::memory_order_acquire);
+    return console == kSwitch || std::strcmp(console, kSwitch) == 0 ? text : named(text, console);
 }
 
 std::string format(const char* pattern, const std::string* args, size_t count) {

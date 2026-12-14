@@ -32,14 +32,13 @@
 
 #include "agent.hpp"
 #include "cloud.hpp"
+#include "console_host.hpp"
 #include "drive_list.hpp"
 #include "google.hpp"
 #include "http.hpp"
 #include "ui_model.hpp"
 
 namespace sb::remote {
-
-class SwitchHost;
 
 struct DriveOptions {
     std::shared_ptr<http::Client> http;  // HTTPS (console : service TLS ; tests : faux Google)
@@ -48,7 +47,7 @@ struct DriveOptions {
 
 class DriveModel : public ui::Model, public ui::CloudAccount {
 public:
-    explicit DriveModel(SwitchHost& host);
+    explicit DriveModel(ConsoleHost& host);
     ~DriveModel() override;
     DriveModel(const DriveModel&) = delete;
     DriveModel& operator=(const DriveModel&) = delete;
@@ -195,7 +194,7 @@ private:
     void progress(const std::string& activity, uint64_t done, uint64_t total);
     std::string tempFile(const char* prefix) const;
 
-    SwitchHost& host_;
+    ConsoleHost& host_;
     agent::Backend& backend_;
     bool started_ = false;
     std::string tempDir_;

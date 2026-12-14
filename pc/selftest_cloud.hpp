@@ -12,7 +12,7 @@ namespace sb::selftest {
 
 using Check = std::function<void(bool ok, const std::string& what)>;
 
-// work : dossier de travail vide ; ctlPortBase : 3 ports libres pour le contrôleur du PC.
+// work : dossier de travail vide ; ctlPortBase : premier d'une vingtaine de ports libres.
 void testCloud(const std::filesystem::path& work, uint16_t ctlPortBase, const Check& check);
 
 }  // namespace sb::selftest

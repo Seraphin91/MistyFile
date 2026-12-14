@@ -85,6 +85,57 @@ Résultat : à jour, plus récente ici (à envoyer), plus récente sur le Drive 
 - Quand le maximum est atteint, la **plus ancienne** copie est supprimée. Un échec de ce ménage n'annule pas l'envoi : il est refait la fois suivante.
 - « Supprimer de Google Drive » met le dossier du jeu (et ses saves) dans la corbeille du Drive, récupérable 30 jours.
 
+## 3DS et DS
+
+Objectif : les saves des jeux 3DS et des jeux DS lancés sur une 3DS, dans les deux modes, sur **tous les modèles** (3DS, 2DS, New ou non).
+
+### Ce que voit l'utilisateur
+- PC : accueil (Google Drive ou Réseau local), puis **choix de la console** (Switch, ou 3DS / DS), puis la liste de cette console seulement.
+- Switch et 3DS : pas de choix, chaque app ne montre que ses jeux.
+- Google Drive : `MistyFile/switch`, `MistyFile/3ds` et `MistyFile/nds`, un dossier par machine.
+
+### Vocabulaire du code (`core/platform.hpp`)
+- `Platform` : la machine du jeu (`Switch`, `Ctr` pour la 3DS, `Nds`), donc son dossier sur le Drive.
+- `Console` : la partie ou l'app (`Switch`, `N3ds`). Les jeux `Ctr` et `Nds` vont tous les deux dans `N3ds`.
+
+### Les saves
+| | Sur la console | Sur le PC |
+|---|---|---|
+| Jeu 3DS | archive de save du jeu, une pour la cartouche et une pour le jeu installé : pas d'utilisateurs | un dossier, au même format que celui d'un émulateur : `.../title/<haut>/<bas>/data/00000001` |
+| Jeu DS | **un fichier** `.sav` sur la carte SD (TWiLight Menu++, nds-bootstrap) | **un fichier** `.sav` |
+
+- Toutes les saves DS sont souvent dans le même dossier : seul le fichier choisi est lu ou remplacé, jamais ses voisins. Pendant le transport (réseau ou zip), il s'appelle toujours `save.sav` (`agent::kSingleFile`) ; chaque appareil garde son propre nom de fichier. Une save DS reçue avec un autre fichier, ou de plus de 64 Mo, est refusée.
+- **Cartouche et jeu installé** : `Location::card`. Le même jeu peut être deux fois dans la liste, avec deux saves : clés, copies de sécurité et dossiers du Drive sont à part (`title/<id>/card`, `3ds_<id>_card`, « <nom> (cartridge) »). Un emplacement sans `card` est toujours le jeu installé : l'un n'est jamais lu ou écrit à la place de l'autre. Cartouche absente : le jeu est `Busy`, comme un jeu ouvert sur la Switch, donc aucune copie (pas de changement de protocole). L'app 3DS regarde le lecteur deux fois par seconde (`ConsoleApp::watchCartridge`) et vérifie de nouveau les jeux concernés. La save d'une cartouche DS n'est pas prise en charge : `Host::cartridge()` la signale déjà.
+- Dossier d'un émulateur 3DS : un niveau trop haut contient les jeux installés, il est donc refusé.
+
+### Compatibilité avec la 1.0.0
+- Clé d'un jeu Switch sur le Drive : inchangée. Clés des autres : préfixe `3ds-` ou `nds-`. La 1.0.0 ne les reconnaît pas et les ignore, sans rien modifier.
+- `drive_games.json` : la partie Switch garde ses champs ; les réglages de la partie 3DS sont dans un objet `"3ds"` à part.
+- Protocole réseau : les lignes d'un jeu Switch sont identiques ; la machine n'est ajoutée que pour un jeu 3DS ou DS.
+
+### Sur le PC
+- Mode local : un contrôleur et un serveur **par console**, en même temps. La 3DS a ses ports (47830 TCP, 47831 UDP, 47832 TCP) et son dossier (`%APPDATA%\MistyFile\3ds` : jeux, associations, images, copies de sécurité). Nom du PC, langue, taille du texte et nombre de copies sont les mêmes dans les deux parties.
+- Mode Google Drive : un seul compte et une seule liste ; `CloudModel::setConsole` choisit la partie montrée.
+- Textes : ils disent tous « Switch ». `i18n::ConsoleScope` met « 3DS » à la place dans la partie 3DS : rien n'est écrit ni traduit deux fois.
+
+### App 3DS
+Dossier `3ds/` (la console) et dossier `compact/` (l'app elle-même, compilée aussi sur PC pour les tests). Pas de Dear ImGui : deux petits écrans (400×240 en haut, 320×240 tactile en bas) ont leur propre interface. En haut, ce qu'il faut savoir ; en bas, ce qu'on peut faire, au stylet ou aux boutons.
+- **Code partagé avec la Switch, écrit une seule fois** : `remote/remote_model` (mode local), `remote/drive_model` (mode Drive), `remote/pc_link` (recherche du PC, association, fichier des PC connus), `ui/texts` (états, explications, dates). `remote/console_host.hpp` est ce que `DriveModel` demande à une console : la Switch et la 3DS le remplissent chacune à leur façon.
+- `compact/console_app` : liaison avec le PC, reconnexion, choix du mode, réglages. `compact/ui` et `compact/ui_pages` : les pages. `compact/canvas.hpp` : le dessin demandé à la machine (rectangles, disques, texte, images). Un autre petit écran n'aurait que ce fichier et un `Host` à remplir.
+- `3ds/source/ctr_fs` : carte SD et saves, par le service FS directement. `ctr_titles` : jeux installés et cartouche, noms et images (`core/ds_media`). `backend` : lecture, remplacement, copies de sécurité. `https_ctr` : TLS 1.2 avec mbedTLS, parce que le module SSL de la console est trop ancien pour Google ; certificats racine dans `roots.inc`, vérification obligatoire (autorité, nom, dates). `canvas_ctr` : citro2d, avec la police de la console.
+- Remplacer la save d'un jeu 3DS : fichiers reçus sur la carte SD et vérifiés, copie de sécurité vérifiée, save vidée puis écrite, `commit`, save rouverte et relue. Si l'empreinte diffère, la copie de sécurité est remise. Rien n'est définitif avant `commit`. Pendant ce temps, ni menu HOME ni veille.
+- « Secure value » : un jeu installé peut refuser une save restaurée, car la console garde à part un numéro qui change à chaque sauvegarde. Ce numéro est effacé après l'installation ; il est recréé au prochain lancement du jeu.
+- Processeur 32 bits et lent : Poly1305 a une version 32 bits (`poly1305For32Bits`, comparée à l'autre dans les tests). Fichiers lus par morceaux, jamais une save entière en mémoire. Lettres réduites une seule fois à leur taille, sans passer par le lissage de la puce graphique.
+- Sur la carte SD, comme sur la Switch : l'autorisation Google est chiffrée avec une clé liée à la console ; les clés d'association au PC (`pcs.txt`) sont en clair.
+- **Fermeture** : le menu HOME, le bouton d'alimentation et START ferment tout de suite. Quand la console ferme l'app, elle lui a déjà repris l'écran : ni `C3D_FrameSync()`, ni dessin, ni clavier après `aptShouldClose()`, sinon la console attend sans fin. `net::cancelWaits()` fait échouer toutes les attentes du réseau (connexion, réponse, TLS) par tranches de 50 ms. START revient au menu HOME (`aptClearChainloader`), pas au Homebrew Launcher. Rien n'est réglé pour toute la console (pas de `ndm:u`).
+- Sur une vraie 3DS, après une connexion non bloquante, `SO_ERROR` peut encore dire « en cours » (-26) et `poll()` attendre jusqu'au bout : `net::connectWithin` refait `connect()` pour savoir. Les émulateurs ne le montrent pas.
+- Échec de connexion : `net::ConnectFail` dit pourquoi (refusé, délai écoulé), et `pc_link` (`Options::explain`) le traduit : MistyFile fermé sur le PC, app PC sans partie 3DS (1.0.0 : seul le port de la Switch répond), ou aucune réponse. L'adresse tapée ne répond pas : recherche automatique ensuite.
+- **Tests** : `mistyfile-uitest-3ds` dessine les vrais écrans sans console (les deux modes, deux langues, textes qui dépassent). `make TEST=1` fait `MistyFileTest.3dsx`, qui essaie l'app dans un émulateur contre un vrai serveur PC (`mistyfile-uitest-3ds --serve <carte SD> <dossier>`). Il remplace des saves : il refuse de tourner sans la carte SD préparée par ce serveur. `make TEST=start` et `make TEST=home` font la vraie app, qui se ferme toute seule et note le temps de fermeture (`3ds/test/exit/`).
+- **App installée** (`make cia`, dossier `3ds/cia`) : le même programme que le `.3dsx`, title ID `000400000F4D4600`. Elle n'a que les services, fonctions et droits écrits dans `mistyfile.rsf` : un nouveau service ou un nouvel accès aux fichiers doit y être ajouté, sinon il est refusé sur la console, alors que les émulateurs laissent tout passer. Aucun droit sur la mémoire interne. Elle n'a pas de save à elle, donc elle n'apparaît pas dans la liste des jeux. L'essai (`make cia TEST=1`) a son propre title ID.
+- **Bannière** (`3ds/cia/banner.cgfx`, faite par `tools/make_banner.py`) : une plaque en volume, le logo et le nom en relief des deux côtés. Le menu HOME la fait tourner lui-même. Le script part du modèle plat de bannertool et ne change que la forme, l'image, l'encombrement et le réglage « toujours face à l'écran » ; il s'arrête si ce modèle n'est plus celui attendu. Limites du menu HOME : 512 Ko pour le modèle, 3 secondes de son en stéréo.
+- **Son de la bannière**, dans cet ordre : `3ds/cia/son.wav` (personnel, ignoré par git), `3ds/cia/musique.wav` (publié, fait par `tools/make_banner_sound.ps1`), `3ds/cia/silence.wav`. Le script de release n'utilise jamais `son.wav`.
+- Pas encore : données supplémentaires des jeux (« extdata »), saves dans les cartouches DS, DSiWare, console virtuelle, image choisie à la main.
+
 ## Sécurité
 - HTTPS partout, certificats vérifiés : par Windows (WinHTTP) sur le PC ; sur la Switch, par le service SSL de la console (autorité, nom de l'hôte et dates). Les adresses contactées sont fixes ; l'adresse d'envoi par morceaux donnée par Google doit commencer par `https://www.googleapis.com/upload/`. La page ouverte dans le navigateur doit être une page de `google.com` en HTTPS.
 - Droit `drive.file` : un jeton volé ne donne accès qu'aux saves MistyFile.
@@ -131,4 +182,7 @@ Résultat : à jour, plus récente ici (à envoyer), plus récente sur le Drive 
 6. Copies de sécurité du mode Drive en deux réglages : celles de l'appareil, et celles du Drive, partagées par tous les appareils. **Fait (0.9.0).**
 7. Petits sons de l'interface sur la Switch (`ui/sound` : sons calculés et détection des actions, `switch/source/nx_sound` : moteur audio audren), réglage « Sons de l'interface ». **Fait (0.10.0).**
 8. Version 1.0.0 : relecture de la sécurité et de ce qui est publié, lecture des saves plus rapide sur la Switch (sans le tampon de 1 Ko de stdio), liste du Drive remplie jeu par jeu. **Fait (1.0.0).**
-9. Plus tard : messages sans connexion, historique consultable depuis l'app.
+9. 3DS et DS sur le PC et sur le Drive (choix de la console, parties séparées). **Fait (1.1.0).**
+10. App 3DS, mode Réseau local. **Fait (1.1.0, version d'essai).**
+11. App 3DS, mode Google Drive. **Fait (1.1.0, version d'essai).**
+12. Plus tard : messages sans connexion, historique consultable depuis l'app.

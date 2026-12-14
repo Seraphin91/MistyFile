@@ -10,6 +10,7 @@
 //   les deux changent -> conflit : l'utilisateur choisit
 
 #include <filesystem>
+#include <memory>
 #include <mutex>
 #include <string>
 
@@ -58,7 +59,21 @@ SyncAction decideSync(SyncMode mode, Verdict verdict, bool pcExists, bool switch
 // Dossier PC accepté pour une save (pas la racine d'un disque, etc.).
 bool checkPcDir(const std::string& utf8, std::filesystem::path& out, std::string& err);
 
-bool describePc(const std::string& pcDir, LocalInfo& out, std::string& err);
+// Où est la save d'un jeu sur ce PC : un dossier, ou un seul fichier (jeu DS). Pour un fichier, rien
+// d'autre n'est jamais touché autour : toutes les saves DS sont souvent dans le même dossier.
+struct PcPlace {
+    std::filesystem::path path;
+    bool file = false;
+
+    bool empty() const;  // pas (encore) de save ici
+    std::unique_ptr<TreeReader> reader() const;
+    // Dossier, juste à côté, où une save reçue est préparée (même disque : remplacement d'un coup).
+    std::filesystem::path incoming(const char* suffix) const;
+};
+// Emplacement accepté pour ce jeu : dossier (checkPcDir) ou fichier .sav hors des dossiers du système.
+bool checkPcPlace(const std::string& utf8, const agent::Location& loc, PcPlace& out, std::string& err);
+
+bool describePc(const std::string& pcDir, const agent::Location& loc, LocalInfo& out, std::string& err);
 
 // refused = la Switch a refusé (ex. jeu ouvert) : ce n'est pas une panne.
 bool describeSwitch(JobContext& ctx, const agent::Location& loc, agent::SaveInfo& out, bool& busy,
@@ -80,10 +95,10 @@ void pruneBackups(const std::filesystem::path& dir, int keep);
 // Pris par describePc, pushToSwitch et installIncoming (ne pas le prendre autour d'eux).
 std::mutex& pcSaveMutex();
 
-// Remplace la save du PC (dir) par celle préparée dans incoming, d'empreinte digest : relecture
+// Remplace la save du PC par celle préparée dans le dossier incoming, d'empreinte digest : relecture
 // du disque, copie de sécurité de l'ancienne save (keep copies au plus), puis échange d'un coup.
 // incoming est supprimé dans tous les cas. note : ce qu'est devenue l'ancienne save.
-bool installIncoming(const std::filesystem::path& dir, const std::filesystem::path& incoming,
+bool installIncoming(const PcPlace& place, const std::filesystem::path& incoming,
                      const Sha256::Digest& digest, const std::filesystem::path& backupDir, int keep, std::string& note,
                      std::string& err);
 

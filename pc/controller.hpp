@@ -44,14 +44,21 @@ struct PairingRequest {
     std::string why;                  // si échec (écrit avant finished)
 };
 
+// Un contrôleur par console : jeux, réglages, association et ports à part. Les parties Switch et
+// 3DS de l'app PC marchent en même temps sans se toucher.
 struct ControllerOptions {
     bool localOnly = false;          // n'écoute que 127.0.0.1 (tests)
-    proto::Ports ports;
-    std::filesystem::path dataDir;   // vide : %APPDATA%\MistyFile
+    Console console = Console::Switch;
+    proto::Ports ports;              // 3DS : proto::Ports::forConsole(Console::N3ds)
+    std::filesystem::path dataDir;   // vide : %APPDATA%\MistyFile (3DS : %APPDATA%\MistyFile\3ds)
+    bool setLanguage = true;         // applique sa langue à l'app (un seul contrôleur le fait)
     std::function<void()> wake;      // réveille le thread de l'interface (appelée depuis un autre thread)
     // Après 3 codes faux, plus d'association pendant ce délai (doublé à chaque fois, 32 fois au plus).
     std::chrono::milliseconds pairingLockout{30000};
 };
+
+// Fichiers ajoutés aux dossiers dans le navigateur de dossiers des consoles (listPcRows).
+enum class PcFiles { None, Images, Saves };
 
 class Controller : public ui::Model {
 public:
@@ -84,7 +91,8 @@ public:
     void removeGame(const std::string& id) override;
     bool setSettings(const model::Settings& settings, std::string& err) override;
     void setIcon(const std::string& id, const std::string& source, const std::string& value) override;
-    const ui::IconImage* icon(const std::string& id) override;
+    const ui::IconImage* icon(const std::string& id) override { return findIcon(id); }
+    const ui::IconImage* findIcon(const std::string& id) const;
     void listSd(const std::string& path, ui::RowsCallback cb) override;
     void listProfiles(ui::RowsCallback cb) override;
     void listTitles(const std::string& userId, ui::RowsCallback cb) override;
@@ -100,6 +108,10 @@ public:
     // Dernier mode choisi à l'accueil ("local" ou "cloud") : le curseur y revient.
     const std::string& homeMode() const { return cfg_.app.homeMode; }
     void setHomeMode(const std::string& mode);
+    Console homeConsole() const { return cfg_.app.homeConsole; }  // dernière console choisie ensuite
+    void setHomeConsole(Console console);
+    Console console() const { return options_.console; }
+    const char* consoleName() const { return sb::consoleName(options_.console); }
     const std::filesystem::path& backupRoot() const { return backupRoot_; }
     bool localOnly() const { return options_.localOnly; }
     const proto::Ports& ports() const { return options_.ports; }
@@ -110,8 +122,8 @@ public:
 
     // Dossiers du PC, pour la Switch : path vide = raccourcis (Bureau, Documents...) et disques.
     // Lignes [nom, chemin complet, "place" / "drive" / "dir"]. Utilisable depuis n'importe quel thread.
-    // withImages : ajoute les images (PNG, JPG, BMP, GIF) du dossier, type "image".
-    static bool listPcRows(const std::string& path, bool withImages, ui::Rows& rows, std::string& err);
+    // Images (PNG, JPG, BMP, GIF) du dossier : type "image" ; saves de jeux DS (.sav) : type "save".
+    static bool listPcRows(const std::string& path, PcFiles files, ui::Rows& rows, std::string& err);
 
     // ---- Association des Switch (voir secure.hpp)
     secure::Identity identity() const;  // n'importe quel thread

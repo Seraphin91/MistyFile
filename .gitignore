@@ -7,10 +7,17 @@ build-*/
 cmake-build-*/
 out/
 
-# Compilation Switch (devkitPro)
+# Compilation Switch et 3DS (devkitPro)
 switch/build/
+3ds/build/
+3ds/build-test/
 *.nro
 *.nacp
+*.3dsx
+*.cia
+3ds/tools/
+3ds/cia/son.wav
+*.smdh
 *.elf
 *.map
 *.lst

@@ -48,7 +48,8 @@ std::string switchFolderOf(const std::string& sdPath) {
 }
 
 bool findAuto(const agent::Location& loc, const std::string& name, const Finder& f, std::string& jpeg) {
-    if (loc.kind == agent::Location::Kind::Official) return read(f, "title", loc.titleId, jpeg);
+    if (!loc.titleId.empty()) return read(f, "title", loc.titleId, jpeg);  // Switch, 3DS
+    if (loc.kind == agent::Location::Kind::Nds) return read(f, "nds", loc.path, jpeg);
     // 1. Homebrew installé sur l'écran d'accueil (forwarder) avec le même nom.
     std::vector<proto::Row> apps;
     if (!stopped(f) && f.listApps(apps)) {

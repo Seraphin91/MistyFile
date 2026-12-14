@@ -8,6 +8,8 @@
 #include <bcrypt.h>
 #elif defined(__SWITCH__)
 #include <switch.h>
+#elif defined(__3DS__)
+#include <3ds.h>
 #endif
 
 namespace sb::crypto {
@@ -23,6 +25,9 @@ bool randomBytes(void* out, size_t len) {
     // Générateur de libnx, initialisé avec l'entropie du noyau.
     randomGet(out, len);
     return true;
+#elif defined(__3DS__)
+    // Générateur du service SSL de la console (ouvert par l'app au démarrage).
+    return R_SUCCEEDED(sslcGenerateRandomData(static_cast<u8*>(out), static_cast<u32>(len)));
 #else
     FILE* f = std::fopen("/dev/urandom", "rb");
     if (!f) return false;
@@ -292,7 +297,8 @@ void chachaBlock(const uint32_t in[16], uint8_t out[64]) {
     for (int i = 0; i < 16; ++i) store32(out + 4 * i, x[i] + in[i]);
 }
 
-// Quatre blocs à la fois avec les vecteurs de GCC (SSE2 sur PC, NEON sur Switch).
+// Quatre blocs à la fois avec les vecteurs de GCC (SSE2 sur PC, NEON sur Switch). La 3DS n'en a pas.
+#ifndef __3DS__
 typedef uint32_t v4u __attribute__((vector_size(16)));
 
 inline v4u rotl(v4u v, int n) { return (v << n) | (v >> (32 - n)); }
@@ -308,6 +314,7 @@ void chachaBlocks4(const uint32_t in[16], uint8_t out[256]) {
         for (int b = 0; b < 4; ++b) store32(out + 64 * b + 4 * i, v[b]);
     }
 }
+#endif
 
 #undef SB_ROUNDS
 #undef SB_QR
@@ -342,6 +349,7 @@ void chacha20(const uint8_t key[32], const uint8_t nonce[12], uint32_t counter, 
     uint32_t state[16];
     chachaState(state, key, nonce, counter);
     uint8_t block[256];
+#ifndef __3DS__
     while (len >= 256) {
         chachaBlocks4(state, block);
         state[12] += 4;
@@ -350,6 +358,7 @@ void chacha20(const uint8_t key[32], const uint8_t nonce[12], uint32_t counter, 
         out += 256;
         len -= 256;
     }
+#endif
     while (len > 0) {
         chachaBlock(state, block);
         ++state[12];
@@ -364,11 +373,9 @@ void chacha20(const uint8_t key[32], const uint8_t nonce[12], uint32_t counter, 
 }
 
 // ================================================================= Poly1305
-// Version 64 bits (d'après poly1305-donna, domaine public) : membres de 44, 44 et 42 bits.
+// D'après poly1305-donna (domaine public) : calcul en 64 bits (PC, Switch) ou en 32 bits (3DS).
 
 namespace {
-
-using u128 = unsigned __int128;
 
 inline uint64_t load64(const uint8_t* p) {
     uint64_t v = 0;
@@ -380,17 +387,12 @@ inline void store64(uint8_t* p, uint64_t v) {
     for (int i = 0; i < 8; ++i) p[i] = static_cast<uint8_t>(v >> (8 * i));
 }
 
-class Poly1305 {
+// Morceaux de message, le calcul étant fait par Core (Poly64 ou Poly32).
+template <class Core>
+class Poly1305Of {
 public:
-    explicit Poly1305(const uint8_t key[32]) {
-        const uint64_t t0 = load64(key), t1 = load64(key + 8);
-        r0_ = t0 & 0xffc0fffffffULL;
-        r1_ = ((t0 >> 44) | (t1 << 20)) & 0xfffffc0ffffULL;
-        r2_ = (t1 >> 24) & 0x00ffffffc0fULL;
-        pad0_ = load64(key + 16);
-        pad1_ = load64(key + 24);
-    }
-    ~Poly1305() { wipe(this, sizeof(*this)); }
+    explicit Poly1305Of(const uint8_t key[32]) : core_(key) {}
+    ~Poly1305Of() { wipe(this, sizeof(*this)); }
 
     void update(const uint8_t* m, size_t len) {
         if (used_ > 0) {
@@ -400,11 +402,11 @@ public:
             m += n;
             len -= n;
             if (used_ < 16) return;
-            blocks(buf_, 16, 1ULL << 40);
+            core_.blocks(buf_, 16, true);
             used_ = 0;
         }
         const size_t whole = len & ~static_cast<size_t>(15);
-        if (whole) blocks(m, whole, 1ULL << 40);
+        if (whole) core_.blocks(m, whole, true);
         m += whole;
         len -= whole;
         if (len) {
@@ -417,7 +419,7 @@ public:
     void padTo16() {
         if (used_ == 0) return;
         std::memset(buf_ + used_, 0, 16 - used_);
-        blocks(buf_, 16, 1ULL << 40);
+        core_.blocks(buf_, 16, true);
         used_ = 0;
     }
 
@@ -425,8 +427,124 @@ public:
         if (used_) {
             buf_[used_] = 1;
             std::memset(buf_ + used_ + 1, 0, 16 - used_ - 1);
-            blocks(buf_, 16, 0);
+            core_.blocks(buf_, 16, false);
         }
+        core_.finish(tag);
+    }
+
+private:
+    Core core_;
+    uint8_t buf_[16] = {};
+    size_t used_ = 0;
+};
+
+// Membres de 26 bits : produits de 32 x 32 bits, une instruction sur la 3DS.
+class Poly32 {
+public:
+    explicit Poly32(const uint8_t key[32]) {
+        r_[0] = load32(key) & 0x3ffffff;
+        r_[1] = (load32(key + 3) >> 2) & 0x3ffff03;
+        r_[2] = (load32(key + 6) >> 4) & 0x3ffc0ff;
+        r_[3] = (load32(key + 9) >> 6) & 0x3f03fff;
+        r_[4] = (load32(key + 12) >> 8) & 0x00fffff;
+        for (int i = 0; i < 4; ++i) pad_[i] = load32(key + 16 + 4 * i);
+    }
+
+    // full : bloc entier du message (bit 128 ajouté), sinon dernier bloc déjà complété.
+    void blocks(const uint8_t* m, size_t len, bool full) {
+        const uint32_t hibit = full ? 1u << 24 : 0;
+        const uint32_t r0 = r_[0], r1 = r_[1], r2 = r_[2], r3 = r_[3], r4 = r_[4];
+        const uint32_t s1 = r1 * 5, s2 = r2 * 5, s3 = r3 * 5, s4 = r4 * 5;
+        uint32_t h0 = h_[0], h1 = h_[1], h2 = h_[2], h3 = h_[3], h4 = h_[4];
+        const auto by = [](uint32_t a, uint32_t b) { return static_cast<uint64_t>(a) * b; };
+        for (; len >= 16; m += 16, len -= 16) {
+            h0 += load32(m) & 0x3ffffff;
+            h1 += (load32(m + 3) >> 2) & 0x3ffffff;
+            h2 += (load32(m + 6) >> 4) & 0x3ffffff;
+            h3 += (load32(m + 9) >> 6) & 0x3ffffff;
+            h4 += (load32(m + 12) >> 8) | hibit;
+            const uint64_t d0 = by(h0, r0) + by(h1, s4) + by(h2, s3) + by(h3, s2) + by(h4, s1);
+            uint64_t d1 = by(h0, r1) + by(h1, r0) + by(h2, s4) + by(h3, s3) + by(h4, s2);
+            uint64_t d2 = by(h0, r2) + by(h1, r1) + by(h2, r0) + by(h3, s4) + by(h4, s3);
+            uint64_t d3 = by(h0, r3) + by(h1, r2) + by(h2, r1) + by(h3, r0) + by(h4, s4);
+            uint64_t d4 = by(h0, r4) + by(h1, r3) + by(h2, r2) + by(h3, r1) + by(h4, r0);
+            uint32_t c = static_cast<uint32_t>(d0 >> 26);
+            h0 = static_cast<uint32_t>(d0) & 0x3ffffff;
+            d1 += c;
+            c = static_cast<uint32_t>(d1 >> 26);
+            h1 = static_cast<uint32_t>(d1) & 0x3ffffff;
+            d2 += c;
+            c = static_cast<uint32_t>(d2 >> 26);
+            h2 = static_cast<uint32_t>(d2) & 0x3ffffff;
+            d3 += c;
+            c = static_cast<uint32_t>(d3 >> 26);
+            h3 = static_cast<uint32_t>(d3) & 0x3ffffff;
+            d4 += c;
+            c = static_cast<uint32_t>(d4 >> 26);
+            h4 = static_cast<uint32_t>(d4) & 0x3ffffff;
+            h0 += c * 5;
+            c = h0 >> 26;
+            h0 &= 0x3ffffff;
+            h1 += c;
+        }
+        h_[0] = h0;
+        h_[1] = h1;
+        h_[2] = h2;
+        h_[3] = h3;
+        h_[4] = h4;
+    }
+
+    void finish(uint8_t tag[16]) {
+        uint32_t h0 = h_[0], h1 = h_[1], h2 = h_[2], h3 = h_[3], h4 = h_[4], c;
+        c = h1 >> 26; h1 &= 0x3ffffff;
+        h2 += c; c = h2 >> 26; h2 &= 0x3ffffff;
+        h3 += c; c = h3 >> 26; h3 &= 0x3ffffff;
+        h4 += c; c = h4 >> 26; h4 &= 0x3ffffff;
+        h0 += c * 5; c = h0 >> 26; h0 &= 0x3ffffff;
+        h1 += c;
+
+        uint32_t g0 = h0 + 5; c = g0 >> 26; g0 &= 0x3ffffff;
+        uint32_t g1 = h1 + c; c = g1 >> 26; g1 &= 0x3ffffff;
+        uint32_t g2 = h2 + c; c = g2 >> 26; g2 &= 0x3ffffff;
+        uint32_t g3 = h3 + c; c = g3 >> 26; g3 &= 0x3ffffff;
+        uint32_t g4 = h4 + c - (1u << 26);
+        const uint32_t keep = (g4 >> 31) - 1;  // h >= p : on garde h - p
+        h0 = (h0 & ~keep) | (g0 & keep);
+        h1 = (h1 & ~keep) | (g1 & keep);
+        h2 = (h2 & ~keep) | (g2 & keep);
+        h3 = (h3 & ~keep) | (g3 & keep);
+        h4 = (h4 & ~keep) | (g4 & keep);
+
+        const uint32_t w[4] = {h0 | (h1 << 26), (h1 >> 6) | (h2 << 20), (h2 >> 12) | (h3 << 14), (h3 >> 18) | (h4 << 8)};
+        uint64_t f = 0;
+        for (int i = 0; i < 4; ++i) {
+            f = static_cast<uint64_t>(w[i]) + pad_[i] + (f >> 32);
+            store32(tag + 4 * i, static_cast<uint32_t>(f));
+        }
+    }
+
+private:
+    uint32_t r_[5], pad_[4];
+    uint32_t h_[5] = {};
+};
+
+#ifdef __SIZEOF_INT128__
+
+using u128 = unsigned __int128;
+
+// Membres de 44, 44 et 42 bits.
+class Poly64 {
+public:
+    explicit Poly64(const uint8_t key[32]) {
+        const uint64_t t0 = load64(key), t1 = load64(key + 8);
+        r0_ = t0 & 0xffc0fffffffULL;
+        r1_ = ((t0 >> 44) | (t1 << 20)) & 0xfffffc0ffffULL;
+        r2_ = (t1 >> 24) & 0x00ffffffc0fULL;
+        pad0_ = load64(key + 16);
+        pad1_ = load64(key + 24);
+    }
+
+    void finish(uint8_t tag[16]) {
         uint64_t h0 = h0_, h1 = h1_, h2 = h2_, c;
         c = h1 >> 44; h1 &= 0xfffffffffffULL;
         h2 += c; c = h2 >> 42; h2 &= 0x3ffffffffffULL;
@@ -454,8 +572,8 @@ public:
         store64(tag + 8, (h1 >> 20) | (h2 << 24));
     }
 
-private:
-    void blocks(const uint8_t* m, size_t len, uint64_t hibit) {
+    void blocks(const uint8_t* m, size_t len, bool full) {
+        const uint64_t hibit = full ? 1ULL << 40 : 0;
         const uint64_t r0 = r0_, r1 = r1_, r2 = r2_;
         const uint64_t s1 = r1 * (5 << 2), s2 = r2 * (5 << 2);
         uint64_t h0 = h0_, h1 = h1_, h2 = h2_;
@@ -487,11 +605,15 @@ private:
         h2_ = h2;
     }
 
+private:
     uint64_t r0_, r1_, r2_, pad0_, pad1_;
     uint64_t h0_ = 0, h1_ = 0, h2_ = 0;
-    uint8_t buf_[16] = {};
-    size_t used_ = 0;
 };
+
+using Poly1305 = Poly1305Of<Poly64>;
+#else
+using Poly1305 = Poly1305Of<Poly32>;
+#endif
 
 void aeadTag(const uint8_t key[32], const uint8_t nonce[12], const uint8_t* aad, size_t aadLen, const uint8_t* cipher,
              size_t len, uint8_t tag[16]) {
@@ -517,6 +639,12 @@ void aeadTag(const uint8_t key[32], const uint8_t nonce[12], const uint8_t* aad,
 
 void poly1305(uint8_t tag[16], const uint8_t key[32], const uint8_t* data, size_t len) {
     Poly1305 p(key);
+    p.update(data, len);
+    p.finish(tag);
+}
+
+void poly1305For32Bits(uint8_t tag[16], const uint8_t key[32], const uint8_t* data, size_t len) {
+    Poly1305Of<Poly32> p(key);
     p.update(data, len);
     p.finish(tag);
 }

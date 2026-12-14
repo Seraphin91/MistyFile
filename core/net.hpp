@@ -1,6 +1,6 @@
 #pragma once
 
-// Réseau minimal, identique sur PC (Winsock / POSIX) et sur Switch (sockets libnx).
+// Réseau minimal, identique sur PC (Winsock / POSIX), sur Switch (libnx) et sur 3DS (libctru).
 
 #include <array>
 #include <atomic>
@@ -29,6 +29,9 @@ bool isLocalAddress(const std::string& ip);
 bool init(std::string& err);
 void cleanup();
 
+// Pourquoi une connexion a échoué. Le PC et la 3DS le disent ; la Switch répond toujours Other.
+enum class ConnectFail { None, Timeout, Refused, Unreachable, Other };
+
 // Connexion TCP avec tampons de lecture et d'écriture.
 // Une lecture attend au plus 2 minutes ; les écritures partent à flush().
 class TcpStream : public Stream {
@@ -56,7 +59,7 @@ public:
 
     // Connexion avec délai maximal (une IP qui ne répond pas ne bloque pas longtemps).
     static std::unique_ptr<TcpStream> connectTo(const std::string& ip, uint16_t port, std::string& err,
-                                                int timeoutMs = 4000);
+                                                int timeoutMs = 4000, ConnectFail* why = nullptr);
 
 private:
     friend class TcpServer;
@@ -101,6 +104,15 @@ public:
 private:
     intptr_t fd_ = -1;
 };
+
+#ifdef __3DS__
+// connect() avec délai, sur une socket déjà non bloquante. error : errno de l'échec.
+bool connectWithin(int fd, const void* addr, size_t addrLen, int timeoutMs, int& error);
+
+// L'app se ferme : toutes les attentes du réseau, en cours et à venir, échouent tout de suite.
+void cancelWaits();
+bool waitsCancelled();
+#endif
 
 // Côté Switch : envoie la requête de découverte à chaque adresse de targets (adresses de
 // diffusion, ex. "255.255.255.255" et "192.168.1.255") et attend la réponse d'un PC.

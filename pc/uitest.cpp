@@ -202,6 +202,14 @@ public:
         return ui::SoftRenderer::createTexture(w, h, rgba);
     }
     void destroyTexture(ImTextureID id) override { ui::SoftRenderer::destroyTexture(id); }
+    std::string pickPcFolder(const std::string&, const std::string&) override { return folder; }
+    std::string pickSaveFile(const std::string&, const std::string& suggestion, const std::string&) override {
+        suggested = suggestion;
+        return file;
+    }
+
+    std::string folder, file;  // réponses des fenêtres de Windows ("" : annulé)
+    std::string suggested;     // nom proposé pour une save DS
 
 private:
     bool pc_;
@@ -213,7 +221,7 @@ class FakeAgent {
 public:
     FakeAgent(pc::FakeBackend& backend, const proto::Ports& ports, pc::Controller& controller)
         : backend_(backend), ports_(ports) {
-        me_ = {secure::newId(), "Switch de test"};
+        me_ = {secure::newId(), std::string(consoleName(backend.console())) + " de test"};
         crypto::randomBytes(key_.data(), key_.size());
         pcId_ = controller.identity().id;
         if (auto request = controller.requestPairing(me_.id, me_.name, "127.0.0.1")) {
@@ -2232,6 +2240,263 @@ void runSwitchDrive(const fs::path& work) {
 
 }  // namespace
 
+// Choix de la console (app PC), puis partie 3DS / DS : mode local avec une fausse 3DS, et mode
+// Google Drive. Comme dans l'app, les écrans de cette partie sont dessinés dans un ConsoleScope.
+void runPc3ds(const fs::path& work) {
+    std::cout << "Interface PC : choix de la console, partie 3DS / DS" << std::endl;
+    const fs::path root = work / "pc-3ds";
+    std::string err;
+    Canvas canvas(1180, 760, ui::Device::Pc, 17.0f);
+    TestPlatform platform(true);
+    {
+        ui::Home home(platform);
+        home.setVersion("1.0.0");
+        home.focusConsole(Console::Switch);
+        Console console = Console::N3ds;
+        bool picked = false, back = false;
+        auto frames = [&](ui::AppMode mode) {
+            for (int i = 0; i < 3; ++i) canvas.frame([&] { picked = home.drawConsoles(mode, console, back) || picked; });
+        };
+        frames(ui::AppMode::Cloud);
+        check(!picked && !back, "choix de la console : rien de choisi tout seul");
+        canvas.save("pc_consoles");
+        i18n::setLanguage("fr");
+        frames(ui::AppMode::Local);
+        canvas.save("pc_consoles_fr");
+        ui::AppMode mode = ui::AppMode::Local;
+        for (int i = 0; i < 3; ++i) canvas.frame([&] { home.draw(mode); });
+        canvas.save("pc_accueil_fr");
+        i18n::setLanguage("en");
+        home.focusConsole(Console::Switch);
+        frames(ui::AppMode::Cloud);
+        canvas.press(ImGuiKey_GamepadDpadRight);
+        frames(ui::AppMode::Cloud);
+        canvas.press(ImGuiKey_GamepadFaceDown);
+        frames(ui::AppMode::Cloud);
+        check(picked && console == Console::N3ds && !back, "choix de la console : droite puis A choisit la 3DS");
+        ui::buttons().back = true;
+        picked = false;
+        frames(ui::AppMode::Cloud);
+        check(back && !picked, "choix de la console : B revient a l'accueil");
+        ui::buttons().back = false;
+        home.releaseTextures();
+    }
+
+    // --- Mode local
+    const std::string tid = "0004000000ABCD00", tid2 = "0004000000EF0100";
+    const fs::path console = root / "console";
+    writeFile(console / "3ds" / tid / "name.txt", "Aventure 3DS");
+    writeFile(console / "3ds" / tid / "icon.jpg", fakeIconJpeg(200, 60, 40, 250, 190, 80));
+    writeFile(console / "3ds" / tid / "save" / "main", std::string(90000, 'm'));
+    writeFile(console / "card" / tid / "name.txt", "Aventure 3DS");
+    writeFile(console / "card" / tid / "save" / "main", std::string(40000, 'k'));
+    writeFile(console / "3ds" / tid2 / "name.txt", "Course 3DS");
+    writeFile(console / "3ds" / tid2 / "save" / "main", std::string(1000, 'c'));
+    writeFile(console / "sd" / "roms" / "nds" / "saves" / "Aventure DS.sav", std::string(65536, 'n'));
+    writeFile(console / "sd" / "roms" / "nds" / "saves" / "Puzzle DS.sav", std::string(8192, 'p'));
+    writeFile(root / "pc" / "ds" / "Puzzle DS.sav", std::string(8192, 'p'));
+    writeFile(root / "data" / "config.ini", "[app]\npc_name=Mon PC\n");
+    pc::FakeBackend backend(console, Console::N3ds);
+    pc::Controller controller;
+    pc::ControllerOptions co;
+    co.localOnly = true;
+    co.console = Console::N3ds;
+    co.ports = proto::Ports::fromBase(47920);
+    co.dataDir = root / "data";
+    check(controller.start(co, err), "partie 3DS demarree " + err);
+    FakeAgent agentSide(backend, co.ports, controller);
+    auto pump = [&] { controller.tick(); };
+    check(waitFor(pump, [&] { return controller.online(); }, 5000), "fausse 3DS connectee");
+
+    ui::Screens screens(controller, platform);
+    screens.setConsole(Console::N3ds);
+    screens.setVersion("1.0.0");
+    auto frames = [&](int n) {
+        for (int i = 0; i < n; ++i) {
+            controller.tick();
+            canvas.frame([&] {
+                const i18n::ConsoleScope scope(consoleName(Console::N3ds));
+                screens.draw();
+            });
+        }
+    };
+    auto press = [&](ImGuiKey key) {
+        canvas.press(key);
+        frames(3);
+    };
+    auto waitPage = [&] {  // listes demandées à la 3DS : le temps de la réponse
+        for (int i = 0; i < 40; ++i) {
+            frames(1);
+            sleepMs(5);
+        }
+    };
+    auto focusPage = [&](const std::string& key) {
+        ImGui::GetCurrentContext()->NavCursorVisible = true;
+        screens.select(key, true);
+        frames(4);
+    };
+    frames(3);
+    canvas.save("pc_3ds_vide");
+
+    // Ajout d'un jeu 3DS à la manette : type déjà sur « Jeu 3DS », jeu choisi sur la 3DS, dossier du PC.
+    focusPage("add");
+    canvas.save("pc_3ds_ajouter");
+    press(ImGuiKey_GamepadDpadDown);
+    press(ImGuiKey_GamepadDpadDown);
+    press(ImGuiKey_GamepadFaceDown);
+    waitPage();
+    canvas.save("pc_3ds_choisir_jeu");
+    press(ImGuiKey_GamepadFaceDown);
+    frames(4);
+    canvas.save("pc_3ds_ajouter_jeu_choisi");
+    platform.folder = pc::pathToUtf8(root / "pc" / "aventure");
+    press(ImGuiKey_GamepadDpadDown);
+    press(ImGuiKey_GamepadFaceDown);
+    frames(4);
+    canvas.save("pc_3ds_ajouter_pret");
+
+    model::NewGame ctr;
+    ctr.platform = Platform::Ctr;
+    ctr.titleId = tid;
+    ctr.name = ctr.titleName = "Aventure 3DS";
+    ctr.pcDir = pc::pathToUtf8(root / "pc" / "aventure");
+    const std::string ctrId = controller.addGame(ctr, err);
+    check(!ctrId.empty(), "jeu 3DS ajoute " + err);
+    model::NewGame puzzle;
+    puzzle.platform = Platform::Nds;
+    puzzle.name = "Puzzle DS";
+    puzzle.sdPath = "sdmc:/roms/nds/saves/Puzzle DS.sav";
+    puzzle.pcDir = pc::pathToUtf8(root / "pc" / "ds" / "Puzzle DS.sav");
+    const std::string puzzleId = controller.addGame(puzzle, err);
+    check(!puzzleId.empty(), "jeu DS ajoute " + err);
+    ctr.card = true;  // le même jeu en cartouche
+    ctr.pcDir = pc::pathToUtf8(root / "pc" / "aventure-cartouche");
+    const std::string cardId = controller.addGame(ctr, err);
+    check(!cardId.empty(), "jeu 3DS en cartouche ajoute " + err);
+    ctr.card = false;
+    check(waitFor(pump, [&] { return settled(controller, 3); }, 15000), "statuts et images prets (3DS)");
+    screens.select("all");
+    frames(3);
+    canvas.save("pc_3ds_tous_les_jeux");
+    screens.select("game:" + ctrId);
+    frames(3);
+    canvas.save("pc_3ds_jeu");
+    screens.select("game:" + cardId);
+    frames(3);
+    canvas.save("pc_3ds_cartouche");
+    writeFile(console / "card" / tid / "absent", "");  // cartouche retirée
+    controller.check(cardId);
+    check(waitFor(pump, [&] { return settled(controller, 3) && controller.find(cardId)->verdict == model::Verdict::Busy; }, 15000),
+          "cartouche retiree : vue par le PC");
+    frames(3);
+    canvas.save("pc_3ds_cartouche_absente");
+    screens.select("game:" + puzzleId);
+    frames(3);
+    canvas.save("pc_3ds_jeu_ds");
+
+    // Ajout d'un jeu DS : son fichier .sav sur la 3DS, puis celui du PC (nom proposé : le même).
+    focusPage("add");
+    press(ImGuiKey_GamepadDpadDown);
+    press(ImGuiKey_GamepadFaceDown);
+    canvas.save("pc_3ds_ajouter_ds");
+    press(ImGuiKey_GamepadDpadDown);
+    press(ImGuiKey_GamepadFaceDown);
+    waitPage();
+    canvas.save("pc_3ds_choisir_sav");
+
+    for (const char* lang : {"fr"}) {
+        model::Settings s = controller.settings();
+        s.language = lang;
+        check(controller.setSettings(s, err), "partie 3DS : francais");
+        frames(3);
+        canvas.save("pc_3ds_choisir_sav_fr");
+        screens.select("game:" + puzzleId);
+        frames(3);
+        canvas.save("pc_3ds_jeu_ds_fr");
+        screens.select("game:" + ctrId);
+        frames(3);
+        canvas.save("pc_3ds_jeu_fr");
+        screens.select("game:" + cardId);
+        frames(3);
+        canvas.save("pc_3ds_cartouche_absente_fr");
+        screens.select("add");
+        frames(3);
+        canvas.save("pc_3ds_ajouter_fr");
+        screens.select("settings");
+        frames(3);
+        canvas.save("pc_3ds_parametres_fr");
+        s.language = "en";
+        controller.setSettings(s, err);
+    }
+    screens.releaseTextures();
+
+    // --- Mode Google Drive : la partie 3DS de la même liste
+    auto google = std::make_shared<pc::testing::FakeGoogle>();
+    google->pendingPolls = 1000000;
+    pc::Controller swController;
+    pc::ControllerOptions so;
+    so.localOnly = true;
+    so.ports = proto::Ports::fromBase(47925);
+    so.dataDir = root / "drive-data";
+    writeFile(so.dataDir / "config.ini", "[app]\npc_name=Mon PC\n");
+    check(swController.start(so, err), "partie Switch demarree " + err);
+    pc::CloudModel cloud(swController);
+    cloud.addLocal(controller);
+    pc::CloudOptions o;
+    o.dataDir = so.dataDir;
+    o.tempDir = root / "temp";
+    o.http = google;
+    o.client = pc::testing::kTestClient;
+    check(cloud.start(o, err), "mode Google Drive demarre " + err);
+    auto cloudPump = [&] {
+        controller.tick();
+        swController.tick();
+        cloud.tick();
+    };
+    cloud.signIn();
+    waitFor(cloudPump, [&] { return cloud.account().state == pc::GoogleAccount::State::Waiting; }, 10000);
+    google->approveNow();
+    check(waitFor(cloudPump, [&] { return cloud.online(); }, 15000), "3DS, mode Google Drive : connecte");
+    cloud.setConsole(Console::N3ds);
+    ctr.pcDir = pc::pathToUtf8(root / "pc" / "aventure-drive");
+    writeFile(root / "pc" / "aventure-drive" / "main", std::string(90000, 'x'));
+    const std::string cloudCtr = cloud.addGame(ctr, err);
+    const std::string cloudNds = cloud.addGame(puzzle, err);
+    settleCloud(cloudPump, cloud);
+    cloud.syncAll(model::SyncMode::Smart);
+    check(settleCloud(cloudPump, cloud) && verdictOf(cloud, "Puzzle DS") == model::Verdict::UpToDate &&
+              verdictOf(cloud, "Aventure 3DS") == model::Verdict::UpToDate,
+          "3DS, mode Google Drive : jeux envoyes");
+    check(iconNamed(cloud, "Aventure 3DS"), "3DS, mode Google Drive : image du jeu du mode local reprise");
+    ui::Screens cloudScreens(cloud, platform);
+    cloudScreens.setCloud(true);
+    cloudScreens.setConsole(Console::N3ds);
+    cloudScreens.setVersion("1.0.0");
+    auto cloudFrames = [&](int n) {
+        for (int i = 0; i < n; ++i) {
+            cloudPump();
+            canvas.frame([&] {
+                const i18n::ConsoleScope scope(consoleName(Console::N3ds));
+                cloudScreens.draw();
+            });
+        }
+    };
+    cloudFrames(3);
+    canvas.save("pc_3ds_drive_jeux");
+    i18n::setLanguage("fr");
+    cloudScreens.select("game:" + cloudNds);
+    cloudFrames(3);
+    canvas.save("pc_3ds_drive_jeu_ds_fr");
+    cloudScreens.select("add");
+    cloudFrames(3);
+    canvas.save("pc_3ds_drive_ajouter_fr");
+    i18n::setLanguage("en");
+    cloudScreens.releaseTextures();
+    cloud.stop();
+    swController.stop();
+    controller.stop();
+}
+
 int main(int argc, char** argv) {
     pc::setupConsole();
     const auto args = pc::utf8Args(argc, argv);
@@ -2250,6 +2515,7 @@ int main(int argc, char** argv) {
     checkSoundShapes();
     runPc(g_out / "work");
     runPcDrive(g_out / "work");
+    runPc3ds(g_out / "work");
     runSwitch(g_out / "work");  // sons notés à partir de là (voir g_heard)
     runSwitchDrive(g_out / "work");
     ui::setSoundPlayer(nullptr);

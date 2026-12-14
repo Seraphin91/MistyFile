@@ -36,22 +36,29 @@ std::string clean(const std::string& text, size_t max) {
     return out;
 }
 
-bool validFrom(const std::string& from) { return from == "pc" || from == "switch" || from == "drive"; }
+bool validFrom(const std::string& from) {
+    return from == "pc" || from == "switch" || from == "3ds" || from == "drive";
+}
+
+json::Value toJson(const ListOptions& o) {
+    json::Value v = json::Value::object();
+    v.set("confirmOverwrite", o.confirmOverwrite);
+    v.set("autoCheck", o.autoCheck);
+    return v;
+}
+
+ListOptions optionsFromJson(const json::Value& v) {
+    ListOptions o;
+    o.confirmOverwrite = v["confirmOverwrite"].boolean(true);
+    o.autoCheck = v["autoCheck"].boolean(true);
+    return o;
+}
 
 json::Value toJson(const ListGame& g) {
     json::Value v = json::Value::object();
     v.set("id", g.id);
     v.set("name", g.name);
-    if (g.loc.kind == agent::Location::Kind::Official) {
-        v.set("kind", "official");
-        v.set("titleId", g.loc.titleId);
-        v.set("userId", g.loc.userId);
-        v.set("titleName", g.titleName);
-        v.set("userName", g.userName);
-    } else {
-        v.set("kind", "sd");
-        v.set("path", g.loc.path);
-    }
+    locationToJson(v, g.loc, g.titleName, g.userName);
     if (!g.pcDir.empty()) v.set("pcDir", g.pcDir);
     v.set("hash", g.hash);
     v.set("sync", g.sync);
@@ -69,22 +76,7 @@ bool fromJson(const json::Value& v, ListGame& g) {
     g.id = v["id"].str();
     g.name = clean(trim(v["name"].str()), kMaxName);
     if (!validListId(g.id) || g.name.empty()) return false;
-    std::string err;
-    const std::string kind = v["kind"].str();
-    if (kind == "official") {
-        g.loc.kind = agent::Location::Kind::Official;
-        g.loc.titleId = v["titleId"].str();
-        g.loc.userId = v["userId"].str();
-        if (!agent::isHex(g.loc.titleId, 16) || !agent::isHex(g.loc.userId, 32)) return false;
-        g.titleName = clean(v["titleName"].str(), kMaxName);
-        g.userName = clean(v["userName"].str(), kMaxName);
-    } else if (kind == "sd") {
-        g.loc.kind = agent::Location::Kind::Sd;
-        g.loc.path = agent::normalizeSdPath(v["path"].str());
-        if (!agent::checkSdPath(g.loc.path, true, err)) return false;
-    } else {
-        return false;
-    }
+    if (!locationFromJson(v, g.loc, g.titleName, g.userName)) return false;
     g.pcDir = v["pcDir"].str();
     if (g.pcDir.size() > kMaxPcDir || clean(g.pcDir, kMaxPcDir) != g.pcDir) g.pcDir.clear();
     g.hash = v["hash"].str();
@@ -103,7 +95,7 @@ bool fromJson(const json::Value& v, ListGame& g) {
 
 // Nom d'un jeu ajouté sans nom : celui du jeu, ou le dossier de la save.
 std::string autoName(const model::NewGame& ng) {
-    if (ng.official) return !ng.titleName.empty() ? ng.titleName : ng.titleId;
+    if (ng.official || ng.platform == Platform::Ctr) return !ng.titleName.empty() ? ng.titleName : ng.titleId;
     const std::string path = agent::normalizeSdPath(ng.sdPath);
     std::vector<std::string> parts;
     for (size_t start = path.find(":/") == std::string::npos ? 0 : path.find(":/") + 2, end; start < path.size();
@@ -116,6 +108,7 @@ std::string autoName(const model::NewGame& ng) {
     std::string last = parts.back();
     std::string lower = last;
     for (auto& c : lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    if (ng.platform == Platform::Nds) return last.substr(0, last.rfind('.'));  // nom de la ROM
     if ((lower == "save" || lower == "saves" || lower == "savedata" || lower == "save_data") && parts.size() > 1) {
         last = parts[parts.size() - 2];
     }
@@ -149,8 +142,8 @@ bool listFromJson(const std::string& text, GameList& out) {
         return true;
     }
     if (!json::parse(text, root, err) || !root.isObject() || !root["games"].isArray()) return false;
-    list.confirmOverwrite = root["confirmOverwrite"].boolean(true);
-    list.autoCheck = root["autoCheck"].boolean(true);
+    list.options = optionsFromJson(root);
+    list.optionsN3ds = optionsFromJson(root["3ds"]);
     std::set<std::string> ids, keys;
     for (const auto& item : root["games"].items()) {
         if (list.games.size() >= kMaxListGames) break;
@@ -166,8 +159,9 @@ bool listFromJson(const std::string& text, GameList& out) {
 std::string listToJson(const GameList& list) {
     json::Value root = json::Value::object();
     root.set("mistyfile", 1);
-    root.set("confirmOverwrite", list.confirmOverwrite);
-    root.set("autoCheck", list.autoCheck);
+    root.set("confirmOverwrite", list.options.confirmOverwrite);
+    root.set("autoCheck", list.options.autoCheck);
+    if (list.optionsN3ds != ListOptions()) root.set("3ds", toJson(list.optionsN3ds));
     json::Value games = json::Value::array();
     for (const auto& g : list.games) games.push(toJson(g));
     root.set("games", std::move(games));
@@ -188,20 +182,10 @@ std::string newListId(const GameList& list, const std::function<bool(const std::
 
 bool makeGame(const GameList& list, const model::NewGame& ng, ListGame& out, std::string& err) {
     ListGame g;
-    if (ng.official) {
-        if (!agent::isHex(ng.titleId, 16) || !agent::isHex(ng.userId, 32)) {
-            err = tr("Choose the game and user on the Switch.");
-            return false;
-        }
-        g.loc.kind = agent::Location::Kind::Official;
-        g.loc.titleId = ng.titleId;
-        g.loc.userId = ng.userId;
+    if (!model::locationOf(ng, g.loc, err)) return false;
+    if (!g.loc.titleId.empty()) {
         g.titleName = clean(ng.titleName, kMaxName);
         g.userName = clean(ng.userName, kMaxName);
-    } else {
-        g.loc.kind = agent::Location::Kind::Sd;
-        g.loc.path = agent::normalizeSdPath(trim(ng.sdPath));
-        if (!agent::checkSdPath(g.loc.path, true, err)) return false;
     }
     if (list.games.size() >= kMaxListGames) {
         err = tr("Too many games");

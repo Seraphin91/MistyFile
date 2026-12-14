@@ -45,6 +45,11 @@ void Home::focus(AppMode mode) {
     focusPending_ = true;
 }
 
+void Home::focusConsole(Console console) {
+    focusConsole_ = console;
+    focusPending_ = true;
+}
+
 void Home::beginScreen(const char* id) {
     beginFrame();
     if (logoSmall_ == ImTextureID_Invalid) createLogoTextures(platform_, logoSmall_, logoLarge_);
@@ -89,11 +94,10 @@ void Home::drawFooter(const ImVec2& min, const ImVec2& max) {
     }
 }
 
-bool Home::card(const char* id, AppMode mode, Glyph glyph, const std::string& title, const std::string& sub,
-                const ImVec2& pos, float size) {
-    if (focusPending_ && mode == focusMode_) focusNext();
+bool Home::drawCard(const Card& card, const ImVec2& pos, float size) {
+    if (focusPending_ && card.focus) focusNext();
     ImGui::SetCursorScreenPos(pos);
-    const ItemResult r = item(id, size, size);
+    const ItemResult r = item(card.id, size, size);
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const float rounding = em(0.8f);
     dl->AddRectFilled(r.min, r.max, r.focused ? col::kHighlightBg : IM_COL32(58, 58, 58, 255), rounding);
@@ -104,13 +108,13 @@ bool Home::card(const char* id, AppMode mode, Glyph glyph, const std::string& ti
     // restent alignés) ; le contenu ne remonte que s'il sortirait de la case.
     const float inner = size - em(1.6f);
     const float titleSize = std::round(ImGui::GetFontSize() * 1.3f);
-    const std::vector<std::string> titleLines = wrapText(title, inner, boldFont(), titleSize);
-    const std::vector<std::string> subLines = wrapText(sub, inner);
+    const std::vector<std::string> titleLines = wrapText(card.title, inner, boldFont(), titleSize);
+    const std::vector<std::string> subLines = wrapText(card.sub, inner);
     const float textBottom = size * 0.65f + titleSize * static_cast<float>(titleLines.size() - 1) + em(1.9f) +
                              ImGui::GetFontSize() * static_cast<float>(subLines.size());
     const float top = r.min.y - std::max(0.0f, textBottom - (size - em(0.8f)));
     const float cx = (r.min.x + r.max.x) * 0.5f;
-    drawGlyph(dl, glyph, ImVec2(cx, top + size * 0.38f), size * 0.34f, r.focused ? col::kTeal : col::kText);
+    drawGlyph(dl, card.glyph, ImVec2(cx, top + size * 0.38f), size * 0.34f, r.focused ? col::kTeal : col::kText);
     const float titleY = top + size * 0.65f;
     const float titleH = centeredText(dl, boldFont(), titleSize, cx, titleY, r.focused ? col::kTeal : col::kText,
                                       titleLines);
@@ -119,9 +123,10 @@ bool Home::card(const char* id, AppMode mode, Glyph glyph, const std::string& ti
     return r.pressed;
 }
 
-bool Home::draw(AppMode& chosen) {
-    beginScreen("##home");
-    backPressed();  // B ne fait rien ici (et ne doit pas agir plus tard, dans le mode choisi)
+int Home::page(const char* id, const std::string& heading, const std::array<Card, 2>& cards, bool* back) {
+    beginScreen(id);
+    // B : retour ; sans page d'avant, il ne fait rien (et ne doit pas agir plus tard, dans le mode choisi).
+    const bool bPressed = backPressed();
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     const ImVec2 min = vp->Pos;
     const ImVec2 max(vp->Pos.x + vp->Size.x, vp->Pos.y + vp->Size.y);
@@ -130,36 +135,65 @@ bool Home::draw(AppMode& chosen) {
     // Logo et nom en grand, puis les deux cases : un seul bloc, centré au-dessus du pied de page
     // (un peu remonté, pour l'œil).
     const float logoSize = std::floor(em(4.0f));
-    const float titleGap = em(2.4f);  // entre le nom et les cases
+    const float titleGap = em(heading.empty() ? 2.4f : 4.0f);  // entre le nom et les cases
+    const float backH = back ? em(4.0f) : 0.0f;                // bouton « Retour » sous les cases
     const float availH = (max.y - footerH) - min.y;
-    const float gap = em(2.0f);       // entre les deux cases
-    const float size =
-        std::floor(std::min({(availH - logoSize - titleGap) * 0.8f, (max.x - min.x - gap) * 0.28f, em(18.0f)}));
-    const float blockH = logoSize + titleGap + size;
+    const float gap = em(2.0f);  // entre les deux cases
+    const float size = std::floor(
+        std::min({(availH - logoSize - titleGap - backH) * 0.8f, (max.x - min.x - gap) * 0.28f, em(18.0f)}));
+    const float blockH = logoSize + titleGap + size + backH;
     const float top = std::floor(min.y + (availH - blockH) * 0.46f);
     const float cx = (min.x + max.x) * 0.5f;
     drawTitle(ImVec2(min.x, top), ImVec2(max.x, top + logoSize), logoSize);
+    if (!heading.empty()) {
+        const float y = top + logoSize + (titleGap - ImGui::GetFontSize()) * 0.5f;
+        centeredText(ImGui::GetWindowDrawList(), ImGui::GetFont(), ImGui::GetFontSize(), cx, y, col::kTextDim,
+                     wrapText(heading, (max.x - min.x) * 0.8f));
+    }
 
     const float cardsTop = top + logoSize + titleGap;
     const float left = std::floor(cx - size - gap * 0.5f);
-    bool picked = false;
-    if (card("##cloud", AppMode::Cloud, Glyph::Cloud, "Google Drive", tr("Remote backup"), ImVec2(left, cardsTop),
-             size)) {
-        chosen = AppMode::Cloud;
-        picked = true;
+    int picked = -1;
+    for (int i = 0; i < 2; ++i) {
+        const ImVec2 pos(left + static_cast<float>(i) * (size + gap), cardsTop);
+        if (drawCard(cards[static_cast<size_t>(i)], pos, size)) picked = i;
     }
-    if (card("##local", AppMode::Local, Glyph::Wifi, tr("Local network"), tr("PC and Switch on the same network"),
-             ImVec2(left + size + gap, cardsTop), size)) {
-        chosen = AppMode::Local;
-        picked = true;
+    if (back) {
+        const float w = em(9.0f);
+        ImGui::SetCursorScreenPos(ImVec2(std::floor(cx - w * 0.5f), cardsTop + size + em(1.4f)));
+        if (button(tr("Back"), ButtonStyle::Normal, w) || bPressed) *back = true;
     }
     cancelFocusNext();
     focusPending_ = false;
 
     drawFooter(ImVec2(min.x, max.y - footerH), max);
     ImGui::End();
-    if (picked) focusMode_ = chosen;
     return picked;
+}
+
+bool Home::draw(AppMode& chosen) {
+    const int picked = page("##home", "",
+                            {Card{"##cloud", Glyph::Cloud, "Google Drive", tr("Remote backup"), focusMode_ == AppMode::Cloud},
+                             Card{"##local", Glyph::Wifi, tr("Local network"),
+                                  sw() ? tr("PC and Switch on the same network") : tr("PC and console on the same network"),
+                                  focusMode_ == AppMode::Local}},
+                            nullptr);
+    if (picked < 0) return false;
+    chosen = focusMode_ = picked == 0 ? AppMode::Cloud : AppMode::Local;
+    return true;
+}
+
+bool Home::drawConsoles(AppMode mode, Console& chosen, bool& back) {
+    const std::string name = mode == AppMode::Cloud ? "Google Drive" : tr("Local network");
+    const int picked = page("##consoles", name + " · " + tr("Choose the console"),
+                            {Card{"##switch", Glyph::Tablet, "Switch", tr("Official games and homebrew"),
+                                  focusConsole_ == Console::Switch},
+                             Card{"##3ds", Glyph::Clamshell, "3DS / DS", tr("3DS games and DS games"),
+                                  focusConsole_ == Console::N3ds}},
+                            &back);
+    if (picked < 0) return false;
+    chosen = focusConsole_ = picked == 0 ? Console::Switch : Console::N3ds;
+    return true;
 }
 
 }  // namespace sb::ui

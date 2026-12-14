@@ -1,6 +1,23 @@
 # Journal des versions
 
-Les numéros suivent le [versionnage sémantique](https://semver.org/lang/fr/). Le PC et la Switch doivent toujours avoir la même version.
+Les numéros suivent le [versionnage sémantique](https://semver.org/lang/fr/). Le PC et la console doivent toujours avoir la même version.
+
+## [1.1.0] - 2026-12-14
+
+La 3DS et les jeux DS arrivent, en version d'essai. Gardez une copie de vos sauvegardes importantes (par exemple avec Checkpoint) avant le premier essai.
+
+### Fonctionnalités
+- **App 3DS (version d'essai)**, pour tous les modèles de 3DS et de 2DS, en réseau local et avec Google Drive. Jeux 3DS et jeux DS (fichiers `.sav` de TWiLight Menu++ et nds-bootstrap) dans la même liste.
+- **3DS : installation sur le menu HOME** (`MistyFile.cia`), avec une icône et une bannière en 3D qui tourne. Le `.3dsx` du Homebrew Launcher reste disponible ; les deux partagent leurs réglages.
+- **3DS : cartouche et dématérialisé séparés.** Le même jeu peut être deux fois dans la liste, avec deux sauvegardes, et chacun est marqué « Cartouche » ou « Dématérialisé », sur la 3DS comme sur le PC. Sans sa cartouche, un jeu reste dans la liste avec « Insérez la cartouche » et ne peut pas être copié.
+- **PC : choix de la console** après l'accueil, Switch ou 3DS / DS. Chaque partie a sa liste de jeux. Sur Google Drive, les nouveaux jeux sont rangés dans les dossiers `3ds` et `nds`.
+
+### Compatibilité
+- Switch : le protocole et les fichiers du Drive ne changent pas. Mettez quand même la même version des deux côtés.
+- La 3DS a besoin de l'app PC en 1.1.0.
+
+### Pas encore possible sur 3DS
+- Données supplémentaires de certains jeux (« extdata »), sauvegardes des cartouches DS, DSiWare et console virtuelle.
 
 ## [1.0.0] - 2026-12-11
 

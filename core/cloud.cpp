@@ -5,7 +5,6 @@
 #include <set>
 
 #include "i18n.hpp"
-#include "json.hpp"
 #include "sha256.hpp"
 
 namespace sb::cloud {
@@ -70,7 +69,8 @@ bool parseSave(const google::File& f, SaveFile& out) {
     if (!toNumber(prop(f, "files"), s.files) || !toNumber(prop(f, "bytes"), s.bytes)) return false;
     s.zipSize = f.size;
     s.date = cleanText(prop(f, "date"), 32);
-    s.from = prop(f, "from") == "switch" ? "switch" : "pc";
+    s.from = prop(f, "from");
+    if (s.from != "switch" && s.from != "3ds") s.from = "pc";
     s.device = cleanText(prop(f, "dev"), 60);
     s.created = f.created;
     out = std::move(s);
@@ -93,37 +93,87 @@ std::string nameDate(const SaveFile& s) {
     return "old";
 }
 
+// Devant la clé d'un jeu : rien pour la Switch (clés des versions 1.0).
+std::string keyPrefix(Platform p) { return p == Platform::Switch ? std::string() : platformKey(p) + std::string("-"); }
+
 }  // namespace
 
 std::string gameKey(const agent::Location& loc) {
     // Identifiants en minuscules, chemin de la carte SD sans différence de casse (FAT, exFAT).
-    const std::string id = loc.kind == agent::Location::Kind::Official
-                               ? "official/" + lower(loc.titleId) + "/" + lower(loc.userId)
-                               : "sd/" + lower(agent::normalizeSdPath(loc.path));
+    using Kind = agent::Location::Kind;
+    std::string id;
+    switch (loc.kind) {
+        case Kind::Official: id = "official/" + lower(loc.titleId) + "/" + lower(loc.userId); break;
+        case Kind::Ctr: id = "title/" + lower(loc.titleId) + (loc.card ? "/card" : ""); break;
+        case Kind::Sd:
+        case Kind::Nds: id = "sd/" + lower(agent::normalizeSdPath(loc.path)); break;
+    }
     Sha256 sha;
     sha.update(id.data(), id.size());
-    return Sha256::toHex(sha.finish());
+    return keyPrefix(loc.platform()) + Sha256::toHex(sha.finish());
 }
 
 bool validKey(const std::string& key) {
-    if (key.size() != 64) return false;
-    return std::all_of(key.begin(), key.end(), [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); });
+    const size_t start = keyPrefix(platformOfKey(key)).size();
+    if (key.size() != start + 64) return false;
+    return std::all_of(key.begin() + static_cast<std::ptrdiff_t>(start), key.end(),
+                       [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); });
+}
+
+Platform platformOfKey(const std::string& key) {
+    for (Platform p : {Platform::Ctr, Platform::Nds}) {
+        const std::string prefix = keyPrefix(p);
+        if (key.compare(0, prefix.size(), prefix) == 0) return p;
+    }
+    return Platform::Switch;
+}
+
+void locationToJson(json::Value& v, const agent::Location& loc, const std::string& titleName,
+                    const std::string& userName) {
+    using Kind = agent::Location::Kind;
+    switch (loc.kind) {
+        case Kind::Official:
+            v.set("kind", "official");
+            v.set("titleId", loc.titleId);
+            v.set("userId", loc.userId);
+            v.set("titleName", titleName);
+            v.set("userName", userName);
+            break;
+        case Kind::Ctr:
+            v.set("kind", "3ds");
+            v.set("titleId", loc.titleId);
+            if (loc.card) v.set("card", true);
+            v.set("titleName", titleName);
+            break;
+        case Kind::Sd:
+        case Kind::Nds:
+            v.set("kind", loc.kind == Kind::Nds ? "nds" : "sd");
+            v.set("path", loc.path);
+            break;
+    }
+}
+
+bool locationFromJson(const json::Value& v, agent::Location& loc, std::string& titleName, std::string& userName) {
+    const std::string kind = v["kind"].str();
+    std::vector<std::string> args = {kind};
+    if (kind == "official" || kind == "3ds") args.push_back(v["titleId"].str());
+    if (kind == "official") args.push_back(v["userId"].str());
+    if (kind == "sd" || kind == "nds") args.push_back(v["path"].str());
+    if (kind == "3ds" && v["card"].boolean(false)) args.push_back("card");
+    std::string err;
+    agent::Location l;
+    if (!agent::Location::fromArgs(args, l, err) || l.path.size() > 1024) return false;
+    loc = std::move(l);
+    titleName = cleanText(v["titleName"].str(), kMaxName);
+    userName = cleanText(v["userName"].str(), kMaxName);
+    return true;
 }
 
 std::string metaToJson(const GameMeta& meta) {
     json::Value v = json::Value::object();
     v.set("mistyfile", 1);
     v.set("name", meta.name);
-    if (meta.loc.kind == agent::Location::Kind::Official) {
-        v.set("kind", "official");
-        v.set("titleId", meta.loc.titleId);
-        v.set("userId", meta.loc.userId);
-        v.set("titleName", meta.titleName);
-        v.set("userName", meta.userName);
-    } else {
-        v.set("kind", "sd");
-        v.set("path", meta.loc.path);
-    }
+    locationToJson(v, meta.loc, meta.titleName, meta.userName);
     return v.dump();
 }
 
@@ -134,21 +184,7 @@ bool metaFromJson(const std::string& text, GameMeta& out) {
     if (!json::parse(text, v, err) || !v.isObject() || v["mistyfile"].integer(0) != 1) return false;
     GameMeta m;
     m.name = cleanText(v["name"].str(), kMaxName);
-    const std::string kind = v["kind"].str();
-    if (kind == "official") {
-        m.loc.kind = agent::Location::Kind::Official;
-        m.loc.titleId = v["titleId"].str();
-        m.loc.userId = v["userId"].str();
-        if (!agent::isHex(m.loc.titleId, 16) || !agent::isHex(m.loc.userId, 32)) return false;
-        m.titleName = cleanText(v["titleName"].str(), kMaxName);
-        m.userName = cleanText(v["userName"].str(), kMaxName);
-    } else if (kind == "sd") {
-        m.loc.kind = agent::Location::Kind::Sd;
-        m.loc.path = agent::normalizeSdPath(v["path"].str());
-        if (m.loc.path.size() > 1024 || !agent::checkSdPath(m.loc.path, true, err)) return false;
-    } else {
-        return false;
-    }
+    if (!locationFromJson(v, m.loc, m.titleName, m.userName)) return false;
     out = std::move(m);
     return true;
 }
@@ -198,9 +234,11 @@ int Snapshot::keepFor(const std::string& key) const {
 
 namespace {
 
-// Range les fichiers marqués par MistyFile : dossier racine, dossier de chaque jeu, saves.
-void collect(const std::vector<google::File>& files, Snapshot& snap) {
-    std::string rootCreated, switchCreated;
+// Range les fichiers marqués par MistyFile : dossier racine, dossiers des machines, dossier de
+// chaque jeu, saves. Les jeux des autres consoles sont laissés de côté.
+void collect(const std::vector<google::File>& files, const std::vector<Console>& consoles, Snapshot& snap) {
+    std::string rootCreated;
+    std::map<Platform, std::string> platformCreated;
     std::map<std::string, std::string> folderCreated;
     std::map<std::string, std::vector<SaveFile>> saves;
     for (const auto& f : files) {
@@ -216,14 +254,17 @@ void collect(const std::vector<google::File>& files, Snapshot& snap) {
             continue;
         }
         if (type == "platform" && f.folder) {
-            if (prop(f, "platform") == "switch" && (snap.switchId.empty() || f.created < switchCreated)) {
-                snap.switchId = f.id;
-                switchCreated = f.created;
-            }
+            Platform platform;
+            if (!platformFromKey(prop(f, "platform"), platform)) continue;
+            auto known = platformCreated.find(platform);
+            if (known != platformCreated.end() && known->second <= f.created) continue;
+            platformCreated[platform] = f.created;
+            snap.platformIds[platform] = f.id;
             continue;
         }
         const std::string key = prop(f, "key");
         if (!validKey(key)) continue;
+        if (std::find(consoles.begin(), consoles.end(), consoleOf(platformOfKey(key))) == consoles.end()) continue;
         if (type == "game" && f.folder) {
             auto known = folderCreated.find(key);
             if (known != folderCreated.end() && known->second <= f.created) continue;
@@ -234,7 +275,8 @@ void collect(const std::vector<google::File>& files, Snapshot& snap) {
             g.folderName = f.name;
             g.folderParent = f.parent;
             g.description = f.description;
-            g.hasMeta = metaFromJson(f.description, g.meta);
+            // Une fiche d'une autre machine que celle de la clé est abîmée : on ne s'y fie pas.
+            g.hasMeta = metaFromJson(f.description, g.meta) && g.meta.loc.platform() == platformOfKey(key);
             g.keep = keepProp(f);
         } else if ((type == "save" || type == "old") && !f.folder) {
             SaveFile s;
@@ -266,9 +308,9 @@ void collect(const std::vector<google::File>& files, Snapshot& snap) {
     }
 }
 
-// Tout ce qui porte la clé d'un jeu (clé vérifiée : 64 caractères hexadécimaux).
+// Tout ce qui porte la clé d'un jeu (clé vérifiée : lettres, chiffres et un tiret).
 std::string keyQuery(const std::string& key) { return "appProperties has { key='key' and value='" + key + "' }"; }
-// Le même, avec les dossiers MistyFile (réglage général des copies) et MistyFile/switch.
+// Le même, avec les dossiers MistyFile (réglage général des copies) et ceux des machines.
 std::string keyAndRootQuery(const std::string& key) {
     const std::string mf = " or appProperties has { key='" + std::string(kProp) + "' and value='";
     return keyQuery(key) + mf + "root' }" + mf + "platform' }";
@@ -280,7 +322,7 @@ bool Store::scan(Snapshot& out, std::string& err) {
     std::vector<google::File> files;
     if (!drive_.list("", files, err)) return false;
     Snapshot snap;
-    collect(files, snap);
+    collect(files, consoles_, snap);
     out = std::move(snap);
     return true;
 }
@@ -293,43 +335,44 @@ bool Store::ensureRoot(Snapshot& snap, std::string& err) {
     return true;
 }
 
-// MistyFile/switch : les jeux de la Switch (d'autres consoles auront leur dossier à côté).
-bool Store::ensureSwitch(Snapshot& snap, std::string& err) {
-    if (!snap.switchId.empty()) return true;
-    if (!ensureRoot(snap, err)) return false;
+std::string Store::ensurePlatform(Snapshot& snap, Platform platform, std::string& err) {
+    auto known = snap.platformIds.find(platform);
+    if (known != snap.platformIds.end()) return known->second;
+    if (!ensureRoot(snap, err)) return "";
+    const char* name = platformKey(platform);
     google::File folder;
-    if (!drive_.createFolder("switch", snap.rootId, "", {{kProp, "platform"}, {"platform", "switch"}}, folder, err)) {
-        return false;
-    }
-    snap.switchId = folder.id;
-    return true;
+    if (!drive_.createFolder(name, snap.rootId, "", {{kProp, "platform"}, {"platform", name}}, folder, err)) return "";
+    snap.platformIds[platform] = folder.id;
+    return folder.id;
 }
 
 void Store::tidy(Snapshot& snap) {
     for (auto& [key, game] : snap.games) {
-        if (game.folderId.empty() || game.folderParent.empty() || game.folderParent == snap.switchId) continue;
-        if (game.folderParent != snap.rootId) continue;  // rangé ailleurs à la main : laissé où il est
+        if (game.folderId.empty() || game.folderParent.empty()) continue;
+        if (game.folderParent != snap.rootId) continue;  // déjà rangé, ou mis ailleurs à la main : laissé où il est
         std::string err;
         google::File moved;
-        if (!ensureSwitch(snap, err) ||
-            !drive_.update(game.folderId, "", nullptr, {}, moved, err, snap.switchId, game.folderParent)) {
+        const std::string parent = ensurePlatform(snap, platformOfKey(key), err);
+        if (parent.empty() || !drive_.update(game.folderId, "", nullptr, {}, moved, err, parent, game.folderParent)) {
             return;
         }
-        game.folderParent = snap.switchId;
+        game.folderParent = parent;
     }
 }
 
 bool Store::ensureFolder(Snapshot& snap, RemoteGame& game, const GameMeta& meta, std::string& err) {
-    const std::string name = fileName(meta.name);
+    // Le même jeu en cartouche et installé : deux dossiers, à reconnaître aussi sur la page du Drive.
+    const std::string name = fileName(meta.loc.card ? meta.name + " (cartridge)" : meta.name);
     const std::string description = metaToJson(meta);
     if (game.folderId.empty()) {
-        if (!ensureSwitch(snap, err)) return false;
+        const std::string parent = ensurePlatform(snap, platformOfKey(game.key), err);
+        if (parent.empty()) return false;
         google::File folder;
-        if (!drive_.createFolder(name, snap.switchId, description, {{kProp, "game"}, {"key", game.key}}, folder, err)) {
+        if (!drive_.createFolder(name, parent, description, {{kProp, "game"}, {"key", game.key}}, folder, err)) {
             return false;
         }
         game.folderId = folder.id;
-        game.folderParent = snap.switchId;
+        game.folderParent = parent;
     } else if (game.folderName != name || game.description != description) {
         // Nom ou emplacement changé : sans gravité si cela échoue (corrigé à la prochaine fois).
         google::File folder;
@@ -359,11 +402,11 @@ bool Store::putSave(Snapshot& snap, const std::string& key, const GameMeta& meta
     std::vector<google::File> files;
     if (!drive_.list(keyAndRootQuery(key), files, err)) return false;
     Snapshot fresh;
-    collect(files, fresh);
+    collect(files, consoles_, fresh);
     if (!fresh.rootId.empty()) snap.keep = fresh.keep;
     // Dossiers créés entre-temps par un autre appareil : repris au lieu d'en créer d'autres.
     if (snap.rootId.empty()) snap.rootId = fresh.rootId;
-    if (snap.switchId.empty()) snap.switchId = fresh.switchId;
+    snap.platformIds.insert(fresh.platformIds.begin(), fresh.platformIds.end());
     const RemoteGame* now = fresh.find(key);
     game.keep = now ? now->keep : -1;
     const std::string nowId = now && now->hasSave ? now->save.id : std::string();

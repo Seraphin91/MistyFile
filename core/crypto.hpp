@@ -5,7 +5,7 @@
 //  - ChaCha20-Poly1305 (RFC 8439) : chiffrement authentifié de la liaison ;
 //  - HMAC-SHA256 (RFC 2104) : dérivation de clés et preuves ;
 //  - Elligator 2 (RFC 9380) : point de courbe tiré du code d'association (échange CPace) ;
-//  - aléa du système (Windows : BCryptGenRandom, Switch : randomGet).
+//  - aléa du système (Windows : BCryptGenRandom, Switch : randomGet, 3DS : service SSL).
 // Chaque fonction est vérifiée par les vecteurs de test officiels (mistyfile-selftest).
 
 #include <array>
@@ -33,6 +33,8 @@ void chacha20(const uint8_t key[32], const uint8_t nonce[12], uint32_t counter, 
 
 // Poly1305 : authentifiant de 16 octets (la clé ne doit servir qu'une fois).
 void poly1305(uint8_t tag[16], const uint8_t key[32], const uint8_t* data, size_t len);
+// Même calcul, comme la 3DS le fait (pour la vérifier ici).
+void poly1305For32Bits(uint8_t tag[16], const uint8_t key[32], const uint8_t* data, size_t len);
 
 // ChaCha20-Poly1305. aeadOpen renvoie false (sans rien déchiffrer) si le message a été modifié.
 void aeadSeal(const uint8_t key[32], const uint8_t nonce[12], const uint8_t* aad, size_t aadLen, const uint8_t* plain,

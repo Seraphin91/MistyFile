@@ -1,12 +1,13 @@
 #pragma once
 
-// Rangement des saves sur Google Drive, commun au PC et (plus tard) à la Switch :
+// Rangement des saves sur Google Drive, commun au PC et aux consoles :
 //
 //   MistyFile/                         dossier racine              mf=root ; keep : copies gardées (tous les jeux)
-//     <nom du jeu>/                    un dossier par jeu          mf=game, key, keep ; description : le jeu (JSON)
-//       <nom du jeu>.zip               la save actuelle            mf=save, key, hash, files, bytes, date, from, dev
-//       <nom du jeu> (<date>).zip      ses anciennes versions      mf=old, mêmes propriétés
-//       icon.png                       son image (PNG 256 x 256)   mf=icon, key, hash (SHA-256 du fichier)
+//     switch/ 3ds/ nds/                un dossier par machine      mf=platform, platform
+//       <nom du jeu>/                  un dossier par jeu          mf=game, key, keep ; description : le jeu (JSON)
+//         <nom du jeu>.zip             la save actuelle            mf=save, key, hash, files, bytes, date, from, dev
+//         <nom du jeu> (<date>).zip    ses anciennes versions      mf=old, mêmes propriétés
+//         icon.png                     son image (PNG 256 x 256)   mf=icon, key, hash (SHA-256 du fichier)
 //
 // Chaque élément est reconnu à ses propriétés (appProperties), jamais à son nom ni à sa place :
 // renommer ou déplacer un fichier dans le Drive ne casse rien. MistyFile ne voit que les
@@ -16,19 +17,31 @@
 #include <functional>
 #include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "agent.hpp"
 #include "google.hpp"
+#include "json.hpp"
 #include "model.hpp"
+#include "platform.hpp"
 #include "tree.hpp"
 
 namespace sb::cloud {
 
 // Identité d'un jeu sur le Drive, la même sur tous les appareils : empreinte (64 caractères
-// hexadécimaux) de l'emplacement de sa save sur la Switch.
+// hexadécimaux) de l'emplacement de sa save sur la console. Pour la 3DS et la DS, la machine est
+// écrite devant ("3ds-", "nds-") : la clé dit tout de suite à quelle partie le jeu appartient, et
+// les versions 1.0 de MistyFile, qui ne connaissent que la Switch, ignorent ces jeux.
 std::string gameKey(const agent::Location& loc);
 bool validKey(const std::string& key);
+Platform platformOfKey(const std::string& key);  // clé valide
+
+// Emplacement d'un jeu en JSON, le même dans les fiches du Drive et dans les listes de jeux.
+// À la lecture, tout est vérifié (emplacement sûr, identifiants, longueurs).
+void locationToJson(json::Value& v, const agent::Location& loc, const std::string& titleName,
+                    const std::string& userName);
+bool locationFromJson(const json::Value& v, agent::Location& loc, std::string& titleName, std::string& userName);
 
 // Le jeu, décrit sur le Drive pour les autres appareils.
 struct GameMeta {
@@ -50,7 +63,7 @@ struct SaveFile {
     uint64_t files = 0;
     uint64_t bytes = 0;
     std::string date;     // "jj/mm/aaaa hh:mm", heure de l'appareil qui l'a envoyée
-    std::string from;     // "pc" ou "switch"
+    std::string from;     // "pc", "switch" ou "3ds"
     std::string device;   // nom de cet appareil
     std::string created;  // RFC 3339, horloge de Google : ordre des versions
 };
@@ -92,7 +105,7 @@ struct RemoteGame {
 
 struct Snapshot {
     std::string rootId;                       // "" : rien encore sur le Drive
-    std::string switchId;                     // MistyFile/switch ("" : pas encore créé) ; d'autres consoles plus tard
+    std::map<Platform, std::string> platformIds;  // MistyFile/switch, 3ds, nds (absent : pas encore créé)
     std::map<std::string, RemoteGame> games;  // par clé
     int keep = -1;                            // réglage général (-1 : jamais choisi, kDefaultDriveKeep)
     const RemoteGame* find(const std::string& key) const;
@@ -102,7 +115,9 @@ struct Snapshot {
 
 class Store {
 public:
-    explicit Store(google::Drive& drive) : drive_(drive) {}
+    // consoles : celles dont les jeux sont montrés (une app de console : la sienne ; le PC : toutes).
+    explicit Store(google::Drive& drive, std::vector<Console> consoles = {Console::Switch})
+        : drive_(drive), consoles_(std::move(consoles)) {}
 
     // Tout ce que MistyFile a sur le Drive, en une seule liste.
     bool scan(Snapshot& out, std::string& err);
@@ -130,16 +145,18 @@ public:
     // général). Appliqué au prochain envoi. snap est mis à jour.
     bool setKeep(Snapshot& snap, const std::string& key, int keep, std::string& err);
 
-    // Range dans MistyFile/switch les dossiers de jeux d'avant (directement dans MistyFile).
+    // Range dans le dossier de leur machine les dossiers de jeux d'avant la 0.7 (directement dans MistyFile).
     // Sans gravité si cela échoue : refait à la vérification suivante.
     void tidy(Snapshot& snap);
 
 private:
     bool ensureRoot(Snapshot& snap, std::string& err);
-    bool ensureSwitch(Snapshot& snap, std::string& err);
+    // Dossier de cette machine, créé au besoin ; "" : échec.
+    std::string ensurePlatform(Snapshot& snap, Platform platform, std::string& err);
     bool ensureFolder(Snapshot& snap, RemoteGame& game, const GameMeta& meta, std::string& err);
 
     google::Drive& drive_;
+    std::vector<Console> consoles_;
 };
 
 // Nom de fichier lisible dans le Drive et une fois téléchargé (caractères gênants remplacés).

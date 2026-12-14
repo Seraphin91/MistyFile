@@ -69,6 +69,7 @@ bool Engine::start(const std::string& bindIp, const proto::Ports& ports, const s
     stop_ = false;
     network_ = std::thread([this] { networkLoop(); });
     discovery_ = std::thread([this] {
+        const i18n::ConsoleScope scope(consoleName_);
         std::string discoveryErr;
         const bool ok = net::runDiscoveryResponder(
             bindIp_, ports_.discovery, proto::kDiscoveryRequest,
@@ -223,6 +224,7 @@ void Engine::dropConnection(const std::string& why) {
 }
 
 void Engine::networkLoop() {
+    const i18n::ConsoleScope scope(consoleName_);
     auto lastExchange = Clock::now();
     while (!stop_) {
         if (!conn_) {

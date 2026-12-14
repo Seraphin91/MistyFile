@@ -3,6 +3,7 @@
 // Son identité et ses clés sont gardées dans <dossier>/fake-switch.txt.
 //
 //   mistyfile-fake-switch --root C:\test\switch [--ip 127.0.0.1] [--loop] [--port-base 47820]
+//   mistyfile-fake-switch --console 3ds --root C:\test\3ds ...   (fausse 3DS, ports de la 3DS)
 
 #include <cstdio>
 #include <fstream>
@@ -153,14 +154,19 @@ int main(int argc, char** argv) {
     std::string ip;
     bool loop = false;
     proto::Ports ports;
+    Console console = Console::Switch;
     for (size_t i = 1; i < args.size(); ++i) {
         if (args[i] == "--root" && i + 1 < args.size()) root = args[++i];
         else if (args[i] == "--ip" && i + 1 < args.size()) ip = args[++i];
         else if (args[i] == "--loop") loop = true;
+        else if (args[i] == "--console" && i + 1 < args.size()) {
+            console = consoleFromKey(args[++i]);
+            ports = proto::Ports::forConsole(console);
+        }
         else if (args[i] == "--port-base" && i + 1 < args.size()) ports = proto::Ports::fromBase(static_cast<uint16_t>(std::stoi(args[++i])));
     }
     if (root.empty()) {
-        std::cout << "Usage : mistyfile-fake-switch --root <dossier> [--ip <adresse du PC>] [--loop] [--port-base <port>]" << std::endl;
+        std::cout << "Usage : mistyfile-fake-switch [--console 3ds] --root <dossier> [--ip <adresse du PC>] [--loop] [--port-base <port>]" << std::endl;
         return 2;
     }
     std::string err;
@@ -169,8 +175,9 @@ int main(int argc, char** argv) {
         return 1;
     }
     const fs::path rootDir = pc::normalizeDir(pc::pathFromUtf8(root));
-    pc::FakeBackend backend(rootDir);
+    pc::FakeBackend backend(rootDir, console);
     Keys keys;
+    if (console == Console::N3ds) keys.me.name = "Fausse 3DS";
     keys.file = rootDir / "fake-switch.txt";
     keys.load();
     if (keys.me.id.empty()) {

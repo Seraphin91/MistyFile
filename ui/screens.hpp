@@ -17,6 +17,7 @@
 
 #include "i18n.hpp"
 #include "imgui.h"
+#include "texts.hpp"
 #include "ui_model.hpp"
 #include "widgets.hpp"
 
@@ -43,6 +44,20 @@ public:
     virtual std::string pickPcFolder(const std::string& initial, const std::string& title) {
         (void)initial;
         (void)title;
+        return "";
+    }
+    // Fichier de save d'un jeu DS (.sav), existant ou à créer ; suggestion : nom proposé.
+    virtual std::string pickSaveFile(const std::string& initial, const std::string& suggestion,
+                                     const std::string& title) {
+        (void)initial;
+        (void)suggestion;
+        (void)title;
+        return "";
+    }
+    // Dossier de la save d'un jeu 3DS dans l'émulateur installé sur ce PC ("" : pas trouvé) : c'est
+    // là que s'ouvre le choix du dossier.
+    virtual std::string emulatorSaveDir(const std::string& titleId) {
+        (void)titleId;
         return "";
     }
     virtual std::string pickImageFile() { return ""; }
@@ -81,10 +96,6 @@ struct ExtraPage {
 // Logo de l'app (petit et grand) : crée les images qui manquent encore.
 void createLogoTextures(Platform& platform, ImTextureID& small, ImTextureID& large);
 
-// Nombre de copies de sécurité à garder : « Off », « 1 backup », « 5 backups » (traduits).
-std::string backupsLabel(int n);
-std::pair<std::string, std::string> backupsOption(int n);  // [libellé, description] pour chooseOption
-
 // PC, mode local : le pare-feu Windows empêche la Switch de joindre ce PC (sous la note
 // « hors ligne »). Blocked : bouton « Autoriser » ; PublicNetwork : « Ouvrir les paramètres réseau ».
 enum class FirewallNotice { None, Blocked, PublicNetwork };
@@ -116,6 +127,8 @@ public:
     // liste de jeux de ce mode (séparée de celle du mode local).
     void setCloud(bool cloud) { cloud_ = cloud; }
     bool isCloud() const { return cloud_; }
+    // PC : partie montrée par ces écrans (Switch au départ). Les textes suivent i18n::ConsoleScope.
+    void setConsole(Console console);
 
     // Mode Google Drive, page "Paramètres" : anciennes versions gardées sur le Drive, réglage
     // partagé par tous les appareils (sous celui de l'appareil ; la Switch l'appelle elle-même).
@@ -159,7 +172,7 @@ public:
 
 private:
     enum class PageKind { Root, SdBrowser, TitlePicker, AppPicker, PcBrowser, IconChoice, Options, Game };
-    enum class Purpose { GameSd, GameTitle, GamePc, IconNro, IconApp, IconFile, Forwarder, Value };
+    enum class Purpose { GameSd, GameNds, GameTitle, GamePc, IconNro, IconApp, IconFile, Forwarder, Value };
 
     struct Page {
         PageKind kind = PageKind::Root;
@@ -303,6 +316,7 @@ private:
     std::function<void()> homeHandler_;
     bool goHome_ = false;  // retour à l'accueil demandé pendant l'image
     bool cloud_ = false;
+    Console console_ = Console::Switch;
     int localBackups_ = -1;
 
     model::NewGame draft_;

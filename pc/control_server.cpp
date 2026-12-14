@@ -64,6 +64,7 @@ void ControlServer::stop() {
 }
 
 void ControlServer::loop() {
+    const i18n::ConsoleScope scope(controller_->consoleName());
     std::unique_ptr<net::TcpStream> next;  // connexion déjà acceptée (et présentée) par serve()
     secure::ClientHello nextHello;
     while (!stop_) {
@@ -283,8 +284,8 @@ bool ControlServer::handle(net::TcpStream& conn, const proto::Request& req) {
             if (!a[0].empty() && !isLocalPcPath(a[0])) return reply(notLocal());
             Response r = Response::success();
             std::string err;
-            const bool withImages = a.size() == 2 && a[1] == "images";
-            if (!Controller::listPcRows(a[0], withImages, r.rows, err)) r = Response::failure(err, proto::Status::Refused);
+            const PcFiles files = a.size() < 2 ? PcFiles::None : a[1] == "images" ? PcFiles::Images : a[1] == "saves" ? PcFiles::Saves : PcFiles::None;
+            if (!Controller::listPcRows(a[0], files, r.rows, err)) r = Response::failure(err, proto::Status::Refused);
             return reply(r);
         }
 

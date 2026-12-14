@@ -140,7 +140,8 @@ void spacing(float ems = 0.6f);
 void drawGameIcon(ImDrawList* dl, ImTextureID tex, const std::string& name, const ImVec2& min, float size);
 
 // Petit pictogramme pour les entrées spéciales de la liste.
-enum class Glyph { AllGames, Add, Settings, Log, Backup, Connect, Cloud, Wifi, Home };
+// Tablet : console d'un bloc, une poignée de chaque côté (Switch) ; Clamshell : deux écrans (3DS, DS).
+enum class Glyph { AllGames, Add, Settings, Log, Backup, Connect, Cloud, Wifi, Home, Tablet, Clamshell };
 void drawGlyph(ImDrawList* dl, Glyph glyph, const ImVec2& center, float size, ImU32 color);
 // Logo de MistyFile (tools/logo.png, coins arrondis), aussi image par défaut des jeux.
 // Les images sont créées par Screens (setAppLogoTextures) ; sans elles, un nuage dessiné.

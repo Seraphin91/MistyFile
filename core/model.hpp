@@ -8,6 +8,8 @@
 #include <string>
 #include <vector>
 
+#include "agent.hpp"
+#include "platform.hpp"
 #include "protocol.hpp"
 
 namespace sb::model {
@@ -36,9 +38,11 @@ bool parseMode(const std::string& text, SyncMode& mode);
 struct GameInfo {
     std::string id;
     std::string name;
-    bool official = false;  // type : fixé à la création
-    std::string sdPath;     // homebrew : dossier de la save sur la carte SD
-    std::string titleId;    // officiel
+    Platform platform = Platform::Switch;  // machine du jeu, fixée à la création
+    bool official = false;  // Switch : jeu officiel (save d'un profil) ou homebrew ; fixé à la création
+    std::string sdPath;     // homebrew : dossier de la save sur la carte SD ; DS : fichier .sav
+    std::string titleId;    // officiel, 3DS
+    bool card = false;      // 3DS : save de la cartouche (sinon : celle du jeu installé) ; fixé à la création
     std::string userId;
     std::string titleName;
     std::string userName;
@@ -72,6 +76,8 @@ struct GameInfo {
     // sur cet appareil. Propre à l'app : pas transmis par le protocole.
     bool driveOnly = false;
 };
+
+void setLocation(GameInfo& g, const agent::Location& loc);
 
 struct Status {
     bool switchConnected = false;  // connexion "agent" établie (transferts possibles)
@@ -108,7 +114,9 @@ bool fromRow(const proto::Row& row, Settings& s);
 
 // Nouveau jeu, tel que choisi dans l'assistant "Ajouter un jeu".
 struct NewGame {
+    Platform platform = Platform::Switch;
     bool official = false;
+    bool card = false;
     std::string name;
     std::string sdPath;
     std::string titleId, userId, titleName, userName;
@@ -116,5 +124,8 @@ struct NewGame {
 };
 std::vector<std::string> toArgs(const NewGame& g);
 bool fromArgs(const std::vector<std::string>& args, NewGame& g);
+void setLocation(NewGame& g, const agent::Location& loc);
+// Emplacement choisi pour ce nouveau jeu, vérifié (err : pourquoi il est refusé).
+bool locationOf(const NewGame& g, agent::Location& loc, std::string& err);
 
 }  // namespace sb::model

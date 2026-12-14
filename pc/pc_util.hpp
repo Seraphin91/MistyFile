@@ -29,6 +29,10 @@ enum class KnownFolder { Desktop, Documents, Downloads, SavedGames, Pictures };
 fs::path knownFolder(KnownFolder which);
 #endif
 
+// Save d'un jeu 3DS dans un émulateur installé sur ce PC (Azahar, Citra, Lime3DS), en UTF-8 :
+// ...\title\<8 chiffres>\<8 chiffres>\data\00000001. "" si aucun n'a encore ce jeu.
+std::string emulatorSaveDir(const std::string& titleId);
+
 // Date et heure locales, triables : 2026-12-06_21-14-03
 std::string timestamp();
 

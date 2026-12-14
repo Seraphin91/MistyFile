@@ -1038,7 +1038,7 @@ void testModel(const fs::path& work, uint16_t portBase, const Check& check) {
         model::Settings s = cm->settings();
         s.confirmOverwrite = false;
         CHECK(cm->setSettings(s, err) && !cm->settings().confirmOverwrite && ctl.settings().confirmOverwrite &&
-                  !savedList(o.dataDir).confirmOverwrite,
+                  !savedList(o.dataDir).options.confirmOverwrite,
               "« Demander avant de remplacer » : propre au mode Drive, celui du mode local ne change pas", err);
         s.confirmOverwrite = true;
         cm->setSettings(s, err);
@@ -1199,6 +1199,190 @@ void testModel(const fs::path& work, uint16_t portBase, const Check& check) {
 
 }  // namespace
 
+// Jeux 3DS et DS du mode Google Drive de l'app PC, à côté des jeux Switch.
+void testN3dsDrive(const fs::path& work, uint16_t portBase, const Check& check) {
+    std::cout << "Google Drive : jeux 3DS et DS" << std::endl;
+    std::string err;
+    agent::Location ctr;
+    ctr.kind = agent::Location::Kind::Ctr;
+    ctr.titleId = "0004000000ABCD00";
+    agent::Location ctrLower = ctr;
+    ctrLower.titleId = "0004000000abcd00";
+    agent::Location nds;
+    nds.kind = agent::Location::Kind::Nds;
+    nds.path = "sdmc:/roms/nds/saves/Aventure DS.sav";
+    const std::string ctrKey = cloud::gameKey(ctr), ndsKey = cloud::gameKey(nds);
+    CHECK(ctrKey.size() == 68 && ctrKey.compare(0, 4, "3ds-") == 0 && ndsKey.compare(0, 4, "nds-") == 0 &&
+              cloud::validKey(ctrKey) && cloud::validKey(ndsKey) && cloud::gameKey(ctrLower) == ctrKey &&
+              cloud::platformOfKey(ctrKey) == Platform::Ctr && cloud::platformOfKey(ndsKey) == Platform::Nds &&
+              cloud::platformOfKey(std::string(64, 'a')) == Platform::Switch && !cloud::validKey("3ds-") &&
+              !cloud::validKey("gba-" + std::string(64, 'a')) && !cloud::validKey("3ds-" + std::string(64, 'Z')),
+          "cles des jeux 3DS et DS : a part de celles de la Switch");
+    agent::Location card = ctr;
+    card.card = true;
+    CHECK(cloud::validKey(cloud::gameKey(card)) && cloud::gameKey(card) != ctrKey && cloud::platformOfKey(cloud::gameKey(card)) == Platform::Ctr,
+          "cle d'une cartouche : a part de celle du jeu installe");
+    cloud::GameMeta meta, back;
+    meta.name = "Aventure 3DS";
+    meta.loc = card;
+    CHECK(cloud::metaFromJson(cloud::metaToJson(meta), back) && back.loc.card && back.loc.titleId == ctr.titleId,
+          "fiche d'une cartouche ecrite puis relue");
+    meta.loc = ctr;
+    CHECK(cloud::metaFromJson(cloud::metaToJson(meta), back) && !back.loc.card, "fiche d'un jeu installe : pas une cartouche");
+    meta.name = "Aventure DS";
+    meta.loc = nds;
+    CHECK(cloud::metaFromJson(cloud::metaToJson(meta), back) && back.loc.kind == nds.kind && back.loc.path == nds.path,
+          "fiche d'un jeu DS ecrite puis relue");
+
+    auto g = std::make_shared<FakeGoogle>();
+    g->refreshTokens.insert(kOtherRefresh);
+    pc::Controller ctl, dsCtl;
+    pc::ControllerOptions co;
+    co.localOnly = true;
+    co.ports = proto::Ports::fromBase(portBase);
+    co.dataDir = work / "n3ds-data";
+    CHECK(ctl.start(co, err), "partie Switch demarree", err);
+    pc::ControllerOptions dsOptions = co;
+    dsOptions.console = Console::N3ds;
+    dsOptions.ports = proto::Ports::fromBase(static_cast<uint16_t>(portBase + 5));
+    dsOptions.dataDir = co.dataDir / "3ds";
+    dsOptions.setLanguage = false;
+    CHECK(dsCtl.start(dsOptions, err), "partie 3DS demarree", err);
+
+    pc::CloudOptions o;
+    o.dataDir = co.dataDir;
+    o.tempDir = work / "n3ds-temp";
+    o.http = g;
+    o.client = kClient;
+    auto cm = std::make_unique<pc::CloudModel>(ctl);
+    cm->addLocal(dsCtl);
+    CHECK(cm->start(o, err), "mode Drive demarre", err);
+    Ui ui{ctl, cm.get()};
+    cm->signIn();
+    CHECK(ui.waitFor([&] { return cm->online(); }, 20000), "connecte");
+    ui.settle();
+
+    // --- Un jeu Switch, puis la partie 3DS : chacune ne montre que les siens
+    const fs::path pcDir = work / "n3ds-pc";
+    writeFile(pcDir / "switch" / "slot0.sav", randomBytes(4000, 61));
+    model::NewGame ng;
+    ng.name = "Jeu Switch";
+    ng.sdPath = "sdmc:/switch/jeu/saves";
+    ng.pcDir = pc::pathToUtf8(pcDir / "switch");
+    const std::string sw = cm->addGame(ng, err);
+    ui.settle();
+    cm->sync(sw, SyncMode::Smart);
+    ui.settle();
+    CHECK(ui.verdict(sw) == Verdict::UpToDate, "jeu Switch envoye", err);
+
+    cm->setConsole(Console::N3ds);
+    ui.pump();
+    CHECK(cm->games().empty(), "partie 3DS : le jeu Switch n'y est pas");
+    writeFile(pcDir / "ctr" / "main", randomBytes(9000, 62));
+    model::NewGame cg;
+    cg.platform = Platform::Ctr;
+    cg.titleId = ctr.titleId;
+    cg.titleName = cg.name = "Aventure 3DS";
+    cg.pcDir = pc::pathToUtf8(pcDir / "ctr");
+    const std::string ctrId = cm->addGame(cg, err);
+    CHECK(!ctrId.empty(), "jeu 3DS ajoute", err);
+    const fs::path dsFile = pcDir / "ds" / "Aventure.sav";
+    writeFile(dsFile, randomBytes(65536, 63));
+    writeFile(pcDir / "ds" / "Voisin.sav", "un autre jeu");
+    model::NewGame dg;
+    dg.platform = Platform::Nds;
+    dg.name = "Aventure DS";
+    dg.sdPath = nds.path;
+    dg.pcDir = pc::pathToUtf8(dsFile);
+    const std::string dsId = cm->addGame(dg, err);
+    CHECK(!dsId.empty(), "jeu DS ajoute", err);
+    ui.settle();
+    cm->syncAll(SyncMode::Smart);
+    ui.settle();
+    CHECK(ui.verdict(ctrId) == Verdict::UpToDate && ui.verdict(dsId) == Verdict::UpToDate && cm->games().size() == 2,
+          "jeux 3DS et DS envoyes sur Google Drive");
+    {
+        std::map<std::string, std::string> folders;  // dossier de console -> identifiant
+        for (const auto& f : g->find("platform")) folders[f.name] = f.id;
+        const auto ctrFolder = g->find("game", ctrKey), ndsFolder = g->find("game", ndsKey);
+        CHECK(folders.size() == 3 && ctrFolder.size() == 1 && ctrFolder[0].parent == folders["3ds"] && ndsFolder.size() == 1 &&
+                  ndsFolder[0].parent == folders["nds"],
+              "rangement MistyFile/3ds/<jeu> et MistyFile/nds/<jeu>, a cote de MistyFile/switch");
+        const auto save = g->find("save", ndsKey);
+        std::string h;
+        CHECK(save.size() == 1 && unzipTo(save[0].content, work / "n3ds-check", h, err) &&
+                  readFile(work / "n3ds-check" / agent::kSingleFile) == readFile(dsFile) && h == save[0].props.at("hash"),
+              "save DS sur le Drive : un zip avec ce seul fichier", err);
+    }
+
+    // --- Une app de console ne voit que ses jeux
+    google::Drive drive(*g, kClient, kOtherRefresh);
+    {
+        cloud::Snapshot swSnap, dsSnap;
+        cloud::Store swStore(drive), dsStore(drive, {Console::N3ds});
+        CHECK(swStore.scan(swSnap, err) && swSnap.games.size() == 1 && !swSnap.find(ctrKey) && dsStore.scan(dsSnap, err) &&
+                  dsSnap.games.size() == 2 && dsSnap.find(ctrKey) && dsSnap.find(ndsKey),
+              "app Switch : jeux Switch seulement ; app 3DS : jeux 3DS et DS seulement", err);
+
+        // La 3DS envoie une nouvelle save du jeu DS : le PC la reçoit dans son fichier à lui.
+        const fs::path other = work / "n3ds-other";
+        writeFile(other / agent::kSingleFile, randomBytes(65536, 64));
+        std::string zip, hash;
+        uint64_t files = 0, bytes = 0;
+        cloud::SaveFile info;
+        CHECK(zipDir(other, zip, hash, files, bytes, err), "save DS de la 3DS", err);
+        info.hash = hash;
+        info.zipSize = zip.size();
+        info.files = files;
+        info.bytes = bytes;
+        info.date = "13/12/2026 12:00";
+        info.from = "3ds";
+        info.device = "3DS de test";
+        CHECK(dsStore.putSave(dsSnap, ndsKey, meta, info, readString(zip), err), "la 3DS envoie sa save DS", err);
+        cm->check(dsId);
+        ui.settle();
+        CHECK(ui.verdict(dsId) == Verdict::SwitchNewer, "plus recente sur Google Drive");
+        cm->sync(dsId, SyncMode::Smart);
+        ui.settle();
+        CHECK(ui.verdict(dsId) == Verdict::UpToDate && readFile(dsFile) == randomBytes(65536, 64) &&
+                  readFile(pcDir / "ds" / "Voisin.sav") == "un autre jeu",
+              "save DS recue dans son fichier, la save voisine ne bouge pas");
+
+        // Archive piégée pour un jeu DS : plusieurs fichiers.
+        writeFile(other / "intrus.sav", "autre chose");
+        CHECK(zipDir(other, zip, hash, files, bytes, err), "archive piegee", err);
+        info.hash = hash;
+        info.zipSize = zip.size();
+        info.files = files;
+        info.bytes = bytes;
+        CHECK(dsStore.scan(dsSnap, err) && dsStore.putSave(dsSnap, ndsKey, meta, info, readString(zip), err), "archive piegee envoyee", err);
+        const std::string before = readFile(dsFile);
+        cm->check(dsId);
+        ui.settle();
+        cm->sync(dsId, SyncMode::Pull);
+        ui.settle();
+        CHECK(!ui.game(dsId)->lastOk && readFile(dsFile) == before && !fs::exists(pcDir / "ds" / "intrus.sav"),
+              "save DS avec un fichier en trop : refusee, rien n'est ecrit (" + ui.game(dsId)->lastMessage + ")");
+    }
+
+    // --- Réglages de synchro propres à chaque partie
+    {
+        model::Settings s = cm->settings();
+        s.confirmOverwrite = false;
+        CHECK(cm->setSettings(s, err) && !cm->settings().confirmOverwrite, "« Demander avant de remplacer » coupe dans la partie 3DS", err);
+        cm->setConsole(Console::Switch);
+        ui.pump();
+        const cloud::GameList saved = savedList(o.dataDir);
+        CHECK(cm->settings().confirmOverwrite && saved.options.confirmOverwrite && !saved.optionsN3ds.confirmOverwrite &&
+                  cm->games().size() == 1 && ui.verdict(sw) == Verdict::UpToDate && saved.games.size() == 3,
+              "partie Switch : son reglage et sa liste n'ont pas change");
+    }
+    cm->stop();
+    cm.reset();
+    dsCtl.stop();
+    ctl.stop();
+}
+
 void testCloud(const fs::path& work, uint16_t ctlPortBase, const Check& check) {
     testJson(check);
     testZip(work, check);
@@ -1208,6 +1392,7 @@ void testCloud(const fs::path& work, uint16_t ctlPortBase, const Check& check) {
     testStore(check, false);
     testStore(check, true);
     testModel(work, ctlPortBase, check);
+    testN3dsDrive(work, static_cast<uint16_t>(ctlPortBase + 10), check);
 }
 
 }  // namespace sb::selftest
