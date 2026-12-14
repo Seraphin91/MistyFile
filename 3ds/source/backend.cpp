@@ -376,9 +376,13 @@ bool CtrBackend::replaceSave(const Location& loc, const std::string& srcDir, con
         Volume save;
         if (!openSave(loc, save, missing, err) || !save.removeContents("", err)) return false;
         VolumeWriter writer(save, "");
-        if (!sb::copyTree(source, entries, writer, err, progressFor(sb::tr("Writing the save data")))) return false;
-        if (!save.commit()) {
+        bool ok = sb::copyTree(source, entries, writer, err, progressFor(sb::tr("Writing the save data")));
+        if (ok && !save.commit()) {
             err = sb::tr("Unable to commit the save data");
+            ok = false;
+        }
+        if (!ok) {
+            if (save.lastError() != 0) err += " (" + hexCode(save.lastError()) + ")";
             return false;
         }
     }
@@ -397,26 +401,11 @@ bool CtrBackend::replaceSave(const Location& loc, const std::string& srcDir, con
 bool CtrBackend::installTitle(const Location& loc, const std::string& srcDir, const sb::Sha256::Digest& digest,
                               std::string& note, std::string& err) {
     u64 id = 0;
-    const FS_MediaType media = mediaOf(loc);
     if (!parseId(loc, id, err) || !present(loc, id, err)) return false;
 
-    {
-        VolumeReader received(card(), srcDir);
-        std::vector<sb::Entry> incoming;
-        if (!received.list(incoming, err)) return false;
-        const u32 where[3] = {static_cast<u32>(media), static_cast<u32>(id), static_cast<u32>(id >> 32)};
-        u32 total = 0, dirs = 0, files = 0;
-        bool twice = false;
-        if (R_SUCCEEDED(FSUSER_GetFormatInfo(&total, &dirs, &files, &twice, ARCHIVE_USER_SAVEDATA,
-                                             {PATH_BINARY, sizeof(where), where})) &&
-            total > 0 && sb::totalBytes(incoming) > total) {
-            err = sb::trf("Save data too large ({0}) for the Switch save ({1})", sb::humanSize(sb::totalBytes(incoming)),
-                          sb::humanSize(total));
-            return false;
-        }
-    }
-
-    // Copie de sécurité sur la carte SD.
+    // Pas de contrôle de la place avant d'écrire : le total donné par FSUSER_GetFormatInfo n'est pas en
+    // octets sur une vraie console (444 pour une save de 16 Ko en cartouche). Si la save ne tient pas,
+    // l'écriture échoue et replaceSave remet la copie de sécurité faite ici.
     const std::string keyDir = prepareBackupDir(loc);
     const std::string backup = keyDir + "/" + newCopyName(keyDir);
     Title title;

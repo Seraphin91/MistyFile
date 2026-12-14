@@ -110,7 +110,7 @@ bool Volume::isFile(const std::string& path, uint64_t* size) const {
 
 bool Volume::makeDir(const std::string& path) {
     if (!open_) return false;
-    return R_SUCCEEDED(FSUSER_CreateDirectory(archive_, Path(path), 0)) || isDir(path);
+    return did(FSUSER_CreateDirectory(archive_, Path(path), 0)) || isDir(path);
 }
 
 bool Volume::makeDirs(const std::string& path) {
@@ -161,15 +161,15 @@ void Volume::removeTree(const std::string& path) {
 }
 
 bool Volume::open(const std::string& path, u32 flags, Handle& out) const {
-    return open_ && R_SUCCEEDED(FSUSER_OpenFile(&out, archive_, Path(path), flags, 0));
+    return open_ && did(FSUSER_OpenFile(&out, archive_, Path(path), flags, 0));
 }
 
 bool Volume::create(const std::string& path, uint64_t size) {
-    return open_ && R_SUCCEEDED(FSUSER_CreateFile(archive_, Path(path), 0, size));
+    return open_ && did(FSUSER_CreateFile(archive_, Path(path), 0, size));
 }
 
 bool Volume::commit() {
-    return open_ && R_SUCCEEDED(FSUSER_ControlArchive(archive_, ARCHIVE_ACTION_COMMIT_SAVE_DATA, nullptr, 0, nullptr, 0));
+    return open_ && did(FSUSER_ControlArchive(archive_, ARCHIVE_ACTION_COMMIT_SAVE_DATA, nullptr, 0, nullptr, 0));
 }
 
 bool saveMissing(Result rc) {
@@ -305,15 +305,15 @@ bool VolumeWriter::write(const void* buf, size_t len) {
     if (!file_ || at_ + len > size_) return false;
     if (len == 0) return true;
     u32 done = 0;
-    if (R_FAILED(FSFILE_Write(file_, &done, at_, buf, static_cast<u32>(len), 0)) || done != len) return false;
+    if (!volume_.did(FSFILE_Write(file_, &done, at_, buf, static_cast<u32>(len), 0)) || done != len) return false;
     at_ += len;
     return true;
 }
 
 bool VolumeWriter::endFile() {
     if (!file_) return false;
-    const bool ok = at_ == size_ && R_SUCCEEDED(FSFILE_Flush(file_));
-    const bool closed = R_SUCCEEDED(FSFILE_Close(file_));
+    const bool ok = at_ == size_ && volume_.did(FSFILE_Flush(file_));
+    const bool closed = volume_.did(FSFILE_Close(file_));
     file_ = 0;
     return ok && closed;
 }

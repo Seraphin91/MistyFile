@@ -23,7 +23,7 @@ struct ImFont;
 
 namespace sb::gui {
 
-constexpr const char* kAppVersion = "1.1.0";
+constexpr const char* kAppVersion = "1.1.1";
 
 struct AppOptions {
     bool localOnly = false;  // n'écoute que 127.0.0.1 (tests avec la fausse Switch)

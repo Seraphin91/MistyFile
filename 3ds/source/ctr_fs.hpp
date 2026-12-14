@@ -49,9 +49,17 @@ public:
     // Save : rend les écritures définitives.
     bool commit();
 
+    // Réussi ? Sinon, garde le code d'erreur de la console pour le message.
+    bool did(Result rc) const {
+        if (R_FAILED(rc)) error_ = rc;
+        return R_SUCCEEDED(rc);
+    }
+    Result lastError() const { return error_; }
+
 private:
     FS_Archive archive_ = 0;
     bool open_ = false;
+    mutable Result error_ = 0;
 };
 
 // Carte SD, ouverte au démarrage (openCard) et gardée ouverte.

@@ -2,6 +2,14 @@
 
 Les numéros suivent le [versionnage sémantique](https://semver.org/lang/fr/). Le PC et la console doivent toujours avoir la même version.
 
+## [1.1.1] - 2026-12-14
+
+### Corrections
+- **3DS : une sauvegarde reçue était refusée à tort** (« Sauvegarde trop volumineuse […] pour l'espace de la 3DS (444 o) »), en réseau local comme avec Google Drive. La console ne donne pas cette place en octets ; l'app ne s'y fie plus.
+- 3DS : si l'écriture d'une sauvegarde échoue, le message donne le code d'erreur de la console. Comme avant, l'ancienne sauvegarde est remise en place.
+
+L'app PC et l'app Switch ne changent pas, à part leur numéro de version.
+
 ## [1.1.0] - 2026-12-14
 
 La 3DS et les jeux DS arrivent, en version d'essai. Gardez une copie de vos sauvegardes importantes (par exemple avec Checkpoint) avant le premier essai.

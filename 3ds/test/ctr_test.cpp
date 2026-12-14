@@ -393,6 +393,23 @@ void testLocal(Bench& b, TestHost& host, ctr::CtrBackend& backend) {
         save.openSave(MEDIATYPE_SD, 0x0004000000ABCD00ULL);
         check(save.isFile("/main", &size) && size == 300000, "fichier de la save : " + std::to_string(size) + " octets");
     }
+    {
+        // Écriture qui se passe mal : la save d'avant revient, au complet.
+        agent::Location game;
+        game.kind = agent::Location::Kind::Ctr;
+        game.titleId = "0004000000ABCD00";
+        const std::string from = ctr::kTmpDir + "/essai";
+        ctr::card().makeDirs(from);
+        ctr::writeText(from + "/intrus", std::string(5000, 'i'));
+        std::string note, why;
+        const bool done = backend.install(game, from, Sha256::Digest{}, note, why);
+        check(!done && why.find(tr("(original save data restored)")) != std::string::npos, "ecriture ratee : " + why);
+        ctr::card().removeTree(from);
+        ctr::Volume save;
+        uint64_t size = 0;
+        save.openSave(MEDIATYPE_SD, 0x0004000000ABCD00ULL);
+        check(save.isFile("/main", &size) && size == 300000 && !save.isFile("/intrus"), "ecriture ratee : la save d'avant est revenue");
+    }
     for (const char* size : {"10", "500000"}) {  // même trajet, presque vide puis plus gros : part du réseau
         ctr::writeText("/essai/ordre.txt", std::string("write aventure/main ") + size + " w");
         b.until([&] { return !ctr::card().isFile("/essai/ordre.txt"); });
